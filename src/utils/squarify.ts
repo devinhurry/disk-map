@@ -186,7 +186,7 @@ export function buildNestedTreemapLayout(
         depth === 1 &&
         hasNestedChildren &&
         totalCanvasArea > 0 &&
-        rect.w * rect.h >= totalCanvasArea * 0.35 &&
+        rect.w * rect.h >= totalCanvasArea * 0.28 &&
         entry.node.children.length >= 2;
 
       let colorIndex: number;

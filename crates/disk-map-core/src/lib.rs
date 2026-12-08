@@ -731,4 +731,46 @@ mod tests {
         assert!(html_en.contains("Offline snapshot (read-only)"));
         assert!(!html_en.contains("</script><img"));
     }
+
+    #[test]
+    fn best_first_budget_expands_all_large_siblings_without_starvation() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        // First giant sibling (`library`) has many nested subdirs that would starve a depth-first budget.
+        for i in 0..12 {
+            for j in 0..8 {
+                let d = root.join(format!("library/sub_{:02}/leaf_{:02}", i, j));
+                fs::create_dir_all(&d).unwrap();
+                write_bytes(&d.join("chunk.bin"), 16 * 1024);
+            }
+        }
+        // Second giant sibling (`dev`) has two large repos.
+        fs::create_dir_all(root.join("dev/repo_a")).unwrap();
+        fs::create_dir_all(root.join("dev/repo_b")).unwrap();
+        write_bytes(&root.join("dev/repo_a/bundle.bin"), 512 * 1024);
+        write_bytes(&root.join("dev/repo_b/bundle.bin"), 512 * 1024);
+
+        let snap = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
+        let vol = measure_volume(root, snap.nodes[0].total_allocated_bytes, false);
+        let view = snap.build_view(0, 0, vol);
+
+        let lib_tile = view
+            .tree
+            .children
+            .iter()
+            .find(|c| c.name == "library")
+            .expect("library should appear");
+        let dev_tile = view
+            .tree
+            .children
+            .iter()
+            .find(|c| c.name == "dev")
+            .expect("dev should appear");
+        assert!(!lib_tile.children.is_empty(), "library should expand");
+        assert!(
+            !dev_tile.children.is_empty(),
+            "dev must not be starved of node budget by library"
+        );
+    }
 }
