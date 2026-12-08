@@ -184,7 +184,17 @@ mod macos_ledger {
     }
 
     pub fn probe_physical_ledger(root_path: &Path) -> Option<PhysicalLedger> {
-        let disk0_xml = run_diskutil(&["info", "-plist", "disk0"])?;
+        let (disk0_xml, apfs_xml) = std::thread::scope(|s| {
+            let disk0_handle = s.spawn(|| run_diskutil(&["info", "-plist", "disk0"]));
+            let apfs_handle = s.spawn(|| run_diskutil(&["apfs", "list", "-plist"]));
+            (
+                disk0_handle.join().ok().flatten(),
+                apfs_handle.join().ok().flatten(),
+            )
+        });
+        let disk0_xml = disk0_xml?;
+        let apfs_xml = apfs_xml?;
+
         let disk0_plist = plist::Value::from_reader_xml(Cursor::new(disk0_xml)).ok()?;
         let disk0_dict = disk0_plist.as_dictionary()?;
         let physical_bytes = disk0_dict
@@ -196,7 +206,6 @@ mod macos_ledger {
             return None;
         }
 
-        let apfs_xml = run_diskutil(&["apfs", "list", "-plist"])?;
         let apfs_plist = plist::Value::from_reader_xml(Cursor::new(apfs_xml)).ok()?;
         let apfs_dict = apfs_plist.as_dictionary()?;
         let raw_containers = apfs_dict.get("Containers")?.as_array()?;

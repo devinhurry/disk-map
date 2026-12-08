@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::path::Path;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
 pub const MAX_TOP_FILES_PER_DIR: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +41,10 @@ pub struct DirNode {
     pub alive: bool,
     #[serde(default)]
     pub aggregated: bool,
+    #[serde(default)]
+    pub fast_summarized: bool,
+    #[serde(default)]
+    pub self_dir_count: u64,
     /// Child directory node IDs sorted by `total_allocated_bytes` descending.
     pub children: Vec<u32>,
     /// Largest direct files in this directory.
@@ -353,7 +357,7 @@ impl ScanSnapshot {
         let mut alive_children: Vec<(u32, u64)> = Vec::with_capacity(node.children.len());
         let mut total_bytes = node.self_allocated_bytes;
         let mut total_files = node.direct_file_count as u64;
-        let mut total_dirs = 0u64;
+        let mut total_dirs = node.self_dir_count;
         let mut complete = node.complete;
 
         for &cid in &node.children {

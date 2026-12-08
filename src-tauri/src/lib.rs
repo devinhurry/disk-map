@@ -1,9 +1,9 @@
 use disk_map_core::{
-    apply_path_removed, default_cache_dir, load_snapshot, measure_volume_with_ledger,
-    move_to_trash, open_full_disk_access_settings, probe_physical_ledger, refresh_subtree,
-    render_offline_html, reveal_in_finder, run_full_scan, run_incremental_scan, save_snapshot,
-    AccessError, DeepCulprit, PhysicalLedger, ScanOptions, ScanSnapshot, SearchResult,
-    TrashPreflight, ViewPayload,
+    apply_path_removed, default_cache_dir, expand_node_subtree, load_snapshot,
+    measure_volume_with_ledger, move_to_trash, open_full_disk_access_settings,
+    probe_physical_ledger, refresh_subtree, render_offline_html, reveal_in_finder, run_full_scan,
+    run_incremental_scan, save_snapshot, AccessError, DeepCulprit, PhysicalLedger, ScanOptions,
+    ScanSnapshot, SearchResult, TrashPreflight, ViewPayload,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -297,10 +297,21 @@ fn get_view(
     max_depth: usize,
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
-    let guard = state.snapshot.lock().unwrap();
+    let mut guard = state.snapshot.lock().unwrap();
     let snap = guard
-        .as_ref()
+        .as_mut()
         .ok_or_else(|| "尚未扫描任何目录".to_string())?;
+    if snap
+        .nodes
+        .get(node_id as usize)
+        .map(|n| n.alive && n.fast_summarized)
+        .unwrap_or(false)
+    {
+        let expanded = expand_node_subtree(snap, node_id)?;
+        if expanded && !snap.cancelled {
+            let _ = save_snapshot(&state.cache_dir, snap);
+        }
+    }
     Ok(build_view_from_snapshot(
         snap,
         node_id,
@@ -321,7 +332,10 @@ fn expand_directory(
     let snap = guard
         .as_mut()
         .ok_or_else(|| "尚未扫描任何目录".to_string())?;
-    snap.expand_node(node_id);
+    let expanded = expand_node_subtree(snap, node_id)?;
+    if expanded && !snap.cancelled {
+        let _ = save_snapshot(&state.cache_dir, snap);
+    }
     let view_id = current_node_id.unwrap_or(node_id);
     Ok(build_view_from_snapshot(
         snap,

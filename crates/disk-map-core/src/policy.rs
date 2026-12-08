@@ -140,6 +140,7 @@ pub fn is_known_small_file_component(name: &str) -> bool {
         name,
         ".git"
             | "node_modules"
+            | ".pnpm"
             | "__pycache__"
             | ".pytest_cache"
             | ".mypy_cache"

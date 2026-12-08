@@ -16,9 +16,10 @@ pub use actions::{
 pub use compat::export_disk_audit_compat;
 pub use export::render_offline_html;
 pub use incremental::{
-    apply_path_removed, refresh_subtree, run_full_scan, run_incremental_scan, MAX_FULL_AGE_SECS,
+    apply_path_removed, expand_node_subtree, refresh_subtree, run_full_scan, run_incremental_scan,
+    MAX_FULL_AGE_SECS,
 };
-pub use macos_scan::ScanOptions;
+pub use macos_scan::{fast_sum_subtree, FastSubtreeSummary, ScanOptions, ShardedInodeSet};
 pub use model::{
     AccessError, ApfsContainerLedger, ApfsVolumeEntry, BreadcrumbItem, DeepCulprit, DirNode,
     DiskRowItem, ExcludedEntry, FileEntry, PhysicalLedger, ScanMode, ScanProgress, ScanSnapshot,
@@ -338,7 +339,7 @@ mod tests {
         write_bytes(&root.join("Obsolete/XcodeDead/ghost.bin"), 512 * 1024);
 
         let mut snap = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
-        let snap_root = std::path::Path::new(&snap.root_path);
+        let snap_root = std::path::PathBuf::from(&snap.root_path);
         let cache_xcode_id = snap
             .find_node_by_path(&snap_root.join("Library/Caches/Xcode").to_string_lossy())
             .unwrap();
@@ -431,8 +432,14 @@ mod tests {
         write_bytes(&root.join("node_modules/pkg/index.js"), 128 * 1024);
         write_bytes(&root.join("src/app.bin"), 128 * 1024);
 
+        let full_opts = ScanOptions {
+            summarize_small: false,
+            ..ScanOptions::default()
+        };
+        let snap_full = run_full_scan(root, &full_opts, |_| {}).unwrap();
+
         let mut snap = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
-        let snap_root = std::path::Path::new(&snap.root_path);
+        let snap_root = std::path::PathBuf::from(&snap.root_path);
         let git_id = snap
             .find_node_by_path(&snap_root.join(".git").to_string_lossy())
             .unwrap();
@@ -444,9 +451,29 @@ mod tests {
             .unwrap();
 
         assert!(snap.nodes[git_id as usize].aggregated);
+        assert!(snap.nodes[git_id as usize].fast_summarized);
+        assert!(snap.nodes[git_id as usize].children.is_empty());
         assert!(snap.nodes[nm_id as usize].aggregated);
+        assert!(snap.nodes[nm_id as usize].fast_summarized);
+        assert!(snap.nodes[nm_id as usize].children.is_empty());
         assert!(!snap.nodes[src_id as usize].aggregated);
+        assert!(!snap.nodes[src_id as usize].fast_summarized);
         assert!(!snap.nodes[0].aggregated);
+        assert!(!snap.nodes[0].fast_summarized);
+
+        // Byte-for-byte parity with summarize_small: false across bytes, file count, and dir count.
+        assert_eq!(
+            snap.nodes[0].total_allocated_bytes,
+            snap_full.nodes[0].total_allocated_bytes
+        );
+        assert_eq!(
+            snap.nodes[0].total_file_count,
+            snap_full.nodes[0].total_file_count
+        );
+        assert_eq!(
+            snap.nodes[0].total_dir_count,
+            snap_full.nodes[0].total_dir_count
+        );
 
         let vol = measure_volume(root, snap.nodes[0].total_allocated_bytes, false);
         let view = snap.build_view(0, 0, vol.clone());
@@ -469,22 +496,49 @@ mod tests {
         assert!(nm_tile.aggregated);
         assert!(nm_tile.children.is_empty());
 
-        // Direct navigation into an aggregated dir (depth == 0) shows its children.
-        let drilled_nm = snap.build_view(nm_id, 0, vol.clone());
-        assert!(!drilled_nm.tree.children.is_empty());
-
-        // On-demand expand clears aggregated flag and renders children from parent view.
-        assert!(snap.expand_node(git_id));
+        // On-demand expand clears fast_summarized & aggregated, populates real child DirNodes,
+        // and preserves exact allocated_bytes, file count, and dir count.
+        assert!(expand_node_subtree(&mut snap, git_id).unwrap());
         assert!(!snap.nodes[git_id as usize].aggregated);
-        let expanded_view = snap.build_view(0, 0, vol);
+        assert!(!snap.nodes[git_id as usize].fast_summarized);
+        assert!(!snap.nodes[git_id as usize].children.is_empty());
+        assert!(snap
+            .find_node_by_path(&snap_root.join(".git/objects/pack").to_string_lossy())
+            .is_some());
+        assert_eq!(
+            snap.nodes[0].total_allocated_bytes,
+            snap_full.nodes[0].total_allocated_bytes
+        );
+        assert_eq!(
+            snap.nodes[0].total_file_count,
+            snap_full.nodes[0].total_file_count
+        );
+        assert_eq!(
+            snap.nodes[0].total_dir_count,
+            snap_full.nodes[0].total_dir_count
+        );
+
+        let expanded_view = snap.build_view(0, 0, vol.clone());
         let git_expanded = expanded_view
             .tree
             .children
             .iter()
-            .find(|c| c.node_id == Some(git_id) || c.folded_segments.first().map(|s| s.as_str()) == Some(".git"))
+            .find(|c| {
+                c.node_id == Some(git_id)
+                    || c.folded_segments.first().map(|s| s.as_str()) == Some(".git")
+            })
             .expect(".git expanded tile should exist");
         assert!(!git_expanded.aggregated);
         assert!(!git_expanded.children.is_empty());
+
+        // Expanding node_modules also populates its real children when drilling in.
+        assert!(expand_node_subtree(&mut snap, nm_id).unwrap());
+        assert!(!snap.nodes[nm_id as usize].fast_summarized);
+        let drilled_nm = snap.build_view(nm_id, 0, vol);
+        assert!(!drilled_nm.tree.children.is_empty());
+        assert!(snap
+            .find_node_by_path(&snap_root.join("node_modules/pkg").to_string_lossy())
+            .is_some());
     }
 
     #[test]

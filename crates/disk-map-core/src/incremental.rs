@@ -1,11 +1,14 @@
 use crate::fsevents::{self, DirtyPath};
-use crate::macos_scan::{scan_full, scan_single_dir, unix_now, ScanOptions};
+use crate::macos_scan::{
+    fast_sum_subtree, scan_full, scan_single_dir, unix_now, ScanOptions, ShardedInodeSet,
+};
 use crate::model::{AccessError, DirNode, ExcludedEntry, ScanMode, ScanProgress, ScanSnapshot};
-use crate::policy::{build_exclusions, exclusion_reason, should_aggregate_dir};
+use crate::policy::{
+    build_exclusions, exclusion_reason, is_known_small_file_component, should_aggregate_dir,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Instant;
 
 pub const MAX_FULL_AGE_SECS: i64 = 7 * 86_400;
@@ -85,9 +88,10 @@ where
         .collect();
     dirty.sort_by_key(|d| d.path.matches('/').count());
 
-    let mut bulk_buf = vec![0u8; 64 * 1024];
-    let hardlinks = Mutex::new(FxHashSet::<(u64, u64)>::default());
+    let mut bulk_buf = vec![0u8; 256 * 1024];
+    let hardlinks = ShardedInodeSet::new();
     let mut touched_nodes: Vec<u32> = Vec::new();
+    let mut refreshed_fast: FxHashSet<u32> = FxHashSet::default();
     let mut processed_dirs = 0usize;
 
     for item in &dirty {
@@ -120,18 +124,39 @@ where
                 continue;
             }
 
-            if item.recursive {
-                refresh_node_recursive(snapshot, node_id, &mut bulk_buf, &hardlinks);
+            if snapshot.nodes[node_id as usize].fast_summarized {
+                if refreshed_fast.insert(node_id) {
+                    refresh_fast_summarized_node(snapshot, node_id, &mut bulk_buf, &hardlinks);
+                    touched_nodes.push(node_id);
+                }
+            } else if item.recursive {
+                let summarize_small = snapshot.summarize_small;
+                refresh_node_recursive(
+                    snapshot,
+                    node_id,
+                    &mut bulk_buf,
+                    &hardlinks,
+                    summarize_small,
+                );
+                touched_nodes.push(node_id);
             } else {
                 refresh_node_shallow(snapshot, node_id, &mut bulk_buf, &hardlinks);
+                touched_nodes.push(node_id);
             }
-            touched_nodes.push(node_id);
         } else {
-            // Path isn't in snapshot yet (maybe a newly created directory whose parent event was coalesced).
-            // Find the nearest existing ancestor in snapshot and refresh it shallowly so it discovers new children.
+            // Path isn't in snapshot yet (maybe a newly created directory whose parent event was coalesced,
+            // or a nested path inside a fast-summarized directory).
+            // Find the nearest existing ancestor in snapshot and refresh it appropriately.
             if let Some(anc_id) = find_nearest_existing_ancestor(snapshot, target_path) {
-                refresh_node_shallow(snapshot, anc_id, &mut bulk_buf, &hardlinks);
-                touched_nodes.push(anc_id);
+                if snapshot.nodes[anc_id as usize].fast_summarized {
+                    if refreshed_fast.insert(anc_id) {
+                        refresh_fast_summarized_node(snapshot, anc_id, &mut bulk_buf, &hardlinks);
+                        touched_nodes.push(anc_id);
+                    }
+                } else {
+                    refresh_node_shallow(snapshot, anc_id, &mut bulk_buf, &hardlinks);
+                    touched_nodes.push(anc_id);
+                }
             }
         }
     }
@@ -184,9 +209,20 @@ pub fn refresh_subtree(snapshot: &mut ScanSnapshot, target_path: &Path) -> Resul
         }
     }
 
-    let mut bulk_buf = vec![0u8; 64 * 1024];
-    let hardlinks = Mutex::new(FxHashSet::<(u64, u64)>::default());
-    refresh_node_recursive(snapshot, node_id, &mut bulk_buf, &hardlinks);
+    let mut bulk_buf = vec![0u8; 256 * 1024];
+    let hardlinks = ShardedInodeSet::new();
+    if snapshot.nodes[node_id as usize].fast_summarized {
+        refresh_fast_summarized_node(snapshot, node_id, &mut bulk_buf, &hardlinks);
+    } else {
+        let summarize_small = snapshot.summarize_small;
+        refresh_node_recursive(
+            snapshot,
+            node_id,
+            &mut bulk_buf,
+            &hardlinks,
+            summarize_small,
+        );
+    }
     snapshot.recompute_to_root(node_id);
     snapshot.fsevent_id = fsevents::current_event_id().max(snapshot.fsevent_id);
     snapshot.scanned_at_unix = unix_now();
@@ -194,6 +230,29 @@ pub fn refresh_subtree(snapshot: &mut ScanSnapshot, target_path: &Path) -> Resul
     snapshot.last_duration_ms = started.elapsed().as_millis() as u64;
     snapshot.last_dirty_dirs = 1;
     Ok(node_id)
+}
+
+/// Expand an aggregated or fast-summarized directory node on demand, populating its real child
+/// `DirNode`s if it was fast-summarized.
+pub fn expand_node_subtree(snapshot: &mut ScanSnapshot, node_id: u32) -> Result<bool, String> {
+    let (alive, aggregated, fast_summarized) = match snapshot.nodes.get(node_id as usize) {
+        Some(n) => (n.alive, n.aggregated, n.fast_summarized),
+        None => return Ok(false),
+    };
+    if !alive || (!aggregated && !fast_summarized) {
+        return Ok(false);
+    }
+
+    snapshot.nodes[node_id as usize].aggregated = false;
+    if fast_summarized {
+        snapshot.nodes[node_id as usize].fast_summarized = false;
+        snapshot.nodes[node_id as usize].self_dir_count = 0;
+        let mut bulk_buf = vec![0u8; 256 * 1024];
+        let hardlinks = ShardedInodeSet::new();
+        refresh_node_recursive(snapshot, node_id, &mut bulk_buf, &hardlinks, false);
+        snapshot.recompute_to_root(node_id);
+    }
+    Ok(true)
 }
 
 /// Remove a path from the snapshot immediately after moving it to Trash, without waiting for a full scan.
@@ -211,15 +270,65 @@ pub fn apply_path_removed(snapshot: &mut ScanSnapshot, removed_path: &Path) {
             }
         }
     }
-    // Maybe it was a file directly inside a directory -> shallow refresh its parent directory.
+    // Maybe it was a file directly inside a directory -> refresh its parent directory.
     if let Some(parent) = removed_path.parent() {
         if let Some(pid) = snapshot.find_node_by_path(&parent.to_string_lossy()) {
-            let mut bulk_buf = vec![0u8; 64 * 1024];
-            let hardlinks = Mutex::new(FxHashSet::<(u64, u64)>::default());
-            refresh_node_shallow(snapshot, pid, &mut bulk_buf, &hardlinks);
+            let mut bulk_buf = vec![0u8; 256 * 1024];
+            let hardlinks = ShardedInodeSet::new();
+            if snapshot.nodes[pid as usize].fast_summarized {
+                refresh_fast_summarized_node(snapshot, pid, &mut bulk_buf, &hardlinks);
+            } else {
+                refresh_node_shallow(snapshot, pid, &mut bulk_buf, &hardlinks);
+            }
             snapshot.recompute_to_root(pid);
         }
     }
+}
+
+fn refresh_fast_summarized_node(
+    snapshot: &mut ScanSnapshot,
+    node_id: u32,
+    bulk_buf: &mut [u8],
+    hardlinks: &ShardedInodeSet,
+) {
+    let old_children = std::mem::take(&mut snapshot.nodes[node_id as usize].children);
+    for cid in old_children {
+        snapshot.mark_subtree_dead(cid);
+    }
+
+    let dir_path = PathBuf::from(snapshot.node_path(node_id));
+    let root_dev = snapshot.root_dev;
+    let root_prefix = dir_path.display().to_string();
+    snapshot
+        .errors
+        .retain(|e| !is_within_root(&e.path, &root_prefix));
+
+    let visited = ShardedInodeSet::new();
+    let node_ino = snapshot.nodes[node_id as usize].ino;
+    if node_ino != 0 {
+        visited.insert(node_ino);
+    }
+
+    let sum = fast_sum_subtree(&dir_path, root_dev, bulk_buf, hardlinks, Some(&visited), None);
+    push_errors(&mut snapshot.errors, sum.errors);
+
+    let mtime = std::fs::symlink_metadata(&dir_path)
+        .map(|m| m.mtime())
+        .unwrap_or(snapshot.nodes[node_id as usize].mtime_secs);
+
+    let node = &mut snapshot.nodes[node_id as usize];
+    node.self_allocated_bytes = sum.allocated_bytes;
+    node.total_allocated_bytes = sum.allocated_bytes;
+    node.direct_file_count = sum.file_count.min(u32::MAX as u64) as u32;
+    node.total_file_count = sum.file_count;
+    node.self_dir_count = sum.dir_count;
+    node.total_dir_count = sum.dir_count;
+    node.top_files.clear();
+    node.children.clear();
+    node.complete = sum.complete;
+    node.aggregated = true;
+    node.fast_summarized = true;
+    node.mtime_secs = mtime;
 }
 
 /// Refresh only `node_id`'s direct entries; preserve existing child subtrees with matching `(name, ino)`
@@ -228,7 +337,7 @@ fn refresh_node_shallow(
     snapshot: &mut ScanSnapshot,
     node_id: u32,
     bulk_buf: &mut [u8],
-    hardlinks: &Mutex<FxHashSet<(u64, u64)>>,
+    hardlinks: &ShardedInodeSet,
 ) {
     let dir_path = PathBuf::from(snapshot.node_path(node_id));
     let root_dev = snapshot.root_dev;
@@ -245,6 +354,7 @@ fn refresh_node_shallow(
         }
     }
 
+    let summarize_small = snapshot.summarize_small;
     let mut new_children: Vec<u32> = Vec::with_capacity(direct.subdirs.len());
     let mut to_scan_recursively: Vec<u32> = Vec::new();
 
@@ -268,6 +378,7 @@ fn refresh_node_shallow(
                 snapshot.mark_subtree_dead(cid);
             }
         }
+        let is_fast = summarize_small && is_known_small_file_component(&sub.name);
         let cid = snapshot.nodes.len() as u32;
         snapshot.nodes.push(DirNode {
             id: cid,
@@ -280,10 +391,12 @@ fn refresh_node_shallow(
             direct_file_count: 0,
             total_file_count: 0,
             total_dir_count: 0,
+            self_dir_count: 0,
             mtime_secs: sub.mtime_secs,
             complete: true,
             alive: true,
-            aggregated: false,
+            aggregated: is_fast,
+            fast_summarized: is_fast,
             children: Vec::new(),
             top_files: Vec::new(),
         });
@@ -306,12 +419,13 @@ fn refresh_node_shallow(
     push_errors(&mut snapshot.errors, direct.errors);
 
     {
-        let summarize_small = snapshot.summarize_small;
         let node = &mut snapshot.nodes[node_id as usize];
         node.self_allocated_bytes = direct.self_allocated_bytes;
         node.direct_file_count = direct.direct_file_count;
+        node.self_dir_count = 0;
         node.top_files = direct.top_files;
         node.complete = direct.complete;
+        node.fast_summarized = false;
         node.aggregated = node_id != 0
             && summarize_small
             && should_aggregate_dir(&node.name, direct.direct_file_count, direct.small_file_count);
@@ -320,7 +434,11 @@ fn refresh_node_shallow(
     }
 
     for cid in to_scan_recursively {
-        refresh_node_recursive(snapshot, cid, bulk_buf, hardlinks);
+        if snapshot.nodes[cid as usize].fast_summarized {
+            refresh_fast_summarized_node(snapshot, cid, bulk_buf, hardlinks);
+        } else {
+            refresh_node_recursive(snapshot, cid, bulk_buf, hardlinks, summarize_small);
+        }
     }
 }
 
@@ -329,7 +447,8 @@ fn refresh_node_recursive(
     snapshot: &mut ScanSnapshot,
     node_id: u32,
     bulk_buf: &mut [u8],
-    hardlinks: &Mutex<FxHashSet<(u64, u64)>>,
+    hardlinks: &ShardedInodeSet,
+    summarize_small: bool,
 ) {
     // Mark all old children dead.
     let old_children = std::mem::take(&mut snapshot.nodes[node_id as usize].children);
@@ -343,13 +462,11 @@ fn refresh_node_recursive(
 
     let root_dev = snapshot.root_dev;
     let exclusions = build_exclusions(snapshot.include_cloud, Path::new(&snapshot.root_path));
-    let summarize_small = snapshot.summarize_small;
-    let mut visited = FxHashSet::<(u64, u64)>::default();
-    visited.insert((
-        snapshot.nodes[node_id as usize].dev,
-        snapshot.nodes[node_id as usize].ino,
-    ));
-    let visited_lock = Mutex::new(visited);
+    let visited = ShardedInodeSet::new();
+    let root_ino = snapshot.nodes[node_id as usize].ino;
+    if root_ino != 0 {
+        visited.insert(root_ino);
+    }
 
     let mut stack: Vec<(u32, PathBuf)> = vec![(node_id, PathBuf::from(&root_prefix))];
     let mut order: Vec<u32> = Vec::new();
@@ -361,7 +478,7 @@ fn refresh_node_recursive(
             root_dev,
             bulk_buf,
             hardlinks,
-            Some(&visited_lock),
+            Some(&visited),
         );
         push_errors(&mut snapshot.errors, direct.errors);
 
@@ -371,6 +488,7 @@ fn refresh_node_recursive(
                 record_excluded(&mut snapshot.excluded_paths, &sub.path, reason);
                 continue;
             }
+            let is_fast = summarize_small && is_known_small_file_component(&sub.name);
             let cid = snapshot.nodes.len() as u32;
             snapshot.nodes.push(DirNode {
                 id: cid,
@@ -383,15 +501,39 @@ fn refresh_node_recursive(
                 direct_file_count: 0,
                 total_file_count: 0,
                 total_dir_count: 0,
+                self_dir_count: 0,
                 mtime_secs: sub.mtime_secs,
                 complete: true,
                 alive: true,
-                aggregated: false,
+                aggregated: is_fast,
+                fast_summarized: is_fast,
                 children: Vec::new(),
                 top_files: Vec::new(),
             });
             child_ids.push(cid);
-            stack.push((cid, sub.path));
+            if is_fast {
+                let sum = fast_sum_subtree(
+                    &sub.path,
+                    root_dev,
+                    bulk_buf,
+                    hardlinks,
+                    Some(&visited),
+                    None,
+                );
+                push_errors(&mut snapshot.errors, sum.errors);
+                let child_node = &mut snapshot.nodes[cid as usize];
+                child_node.self_allocated_bytes = sum.allocated_bytes;
+                child_node.total_allocated_bytes = sum.allocated_bytes;
+                child_node.direct_file_count = sum.file_count.min(u32::MAX as u64) as u32;
+                child_node.total_file_count = sum.file_count;
+                child_node.self_dir_count = sum.dir_count;
+                child_node.total_dir_count = sum.dir_count;
+                child_node.complete = sum.complete;
+                child_node.aggregated = true;
+                child_node.fast_summarized = true;
+            } else {
+                stack.push((cid, sub.path));
+            }
         }
 
         let mtime = std::fs::symlink_metadata(&cur_path)
@@ -400,8 +542,10 @@ fn refresh_node_recursive(
         let cur = &mut snapshot.nodes[cur_id as usize];
         cur.self_allocated_bytes = direct.self_allocated_bytes;
         cur.direct_file_count = direct.direct_file_count;
+        cur.self_dir_count = 0;
         cur.top_files = direct.top_files;
         cur.complete = direct.complete;
+        cur.fast_summarized = false;
         cur.aggregated = cur_id != 0
             && summarize_small
             && should_aggregate_dir(&cur.name, direct.direct_file_count, direct.small_file_count);
@@ -414,7 +558,7 @@ fn refresh_node_recursive(
         let node = &snapshot.nodes[id as usize];
         let mut total_bytes = node.self_allocated_bytes;
         let mut total_files = node.direct_file_count as u64;
-        let mut total_dirs = 0u64;
+        let mut total_dirs = node.self_dir_count;
         let mut complete = node.complete;
         let mut sorted: Vec<(u32, u64)> = Vec::with_capacity(node.children.len());
         for &cid in &node.children {
