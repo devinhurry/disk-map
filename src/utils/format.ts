@@ -1,3 +1,5 @@
+import type { Locale } from "../i18n";
+
 export function formatBytes(bytes: number, decimals = 2): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -24,7 +26,7 @@ export function formatDuration(ms: number): string {
 }
 
 export function formatTimestamp(unixSecs: number): string {
-  if (!unixSecs) return "—";
+  if (!unixSecs) return "-";
   const d = new Date(unixSecs * 1000);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -34,17 +36,6 @@ export function formatTimestamp(unixSecs: number): string {
   return `${y}-${m}-${day} ${hh}:${mm}`;
 }
 
-export function formatCount(n: number): string {
-  return n.toLocaleString("zh-CN");
-}
-
-export function formatScanMode(mode: "full" | "incremental" | "subtree_refresh"): string {
-  switch (mode) {
-    case "full":
-      return "全量扫描";
-    case "incremental":
-      return "增量刷新";
-    case "subtree_refresh":
-      return "局部刷新";
-  }
+export function formatCount(n: number, locale: Locale = "en"): string {
+  return n.toLocaleString(locale);
 }

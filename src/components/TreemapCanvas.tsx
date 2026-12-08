@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { localizeNodeName, useI18n, type Messages } from "../i18n";
 import type { TreemapNodeView } from "../types";
 import { formatBytes, formatCount, formatPercent } from "../utils/format";
 import { buildNestedTreemapLayout, hitTestLayout, type LayoutBox } from "../utils/squarify";
@@ -74,6 +75,7 @@ export function TreemapCanvas({
   onSelect,
   onDrillDown,
 }: TreemapCanvasProps) {
+  const { locale, messages } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ width: 820, height: 480 });
@@ -174,6 +176,7 @@ export function TreemapCanvas({
           const nameWidth = drawNodeLabel(
             ctx,
             box.node,
+            messages,
             x + padX,
             textY,
             availNameW,
@@ -193,7 +196,7 @@ export function TreemapCanvas({
         const sizeFontSize = titleSize - 1;
 
         const startY = h >= 88 ? y + h * 0.44 : y + padY + titleSize * 0.85;
-        drawNodeLabel(ctx, box.node, x + padX, startY, w - padX * 2, titleSize, palette);
+        drawNodeLabel(ctx, box.node, messages, x + padX, startY, w - padX * 2, titleSize, palette);
 
         if (h >= 42) {
           ctx.font = `400 ${sizeFontSize}px ${FONT_STACK}`;
@@ -220,7 +223,7 @@ export function TreemapCanvas({
     }
 
     ctx.restore();
-  }, [boxes, hoveredBox, selectedKey, size.width, size.height]);
+  }, [boxes, hoveredBox, messages, selectedKey, size.width, size.height]);
 
   function locateEvent(e: React.MouseEvent<HTMLCanvasElement>): LayoutBox | null {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -233,7 +236,7 @@ export function TreemapCanvas({
   return (
     <div className="treemap-stage" ref={containerRef}>
       {root.children.length === 0 ? (
-        <div className="treemap-empty">当前目录没有可展示的子项</div>
+        <div className="treemap-empty">{messages.treemap.empty}</div>
       ) : (
         <>
           <canvas
@@ -277,17 +280,22 @@ export function TreemapCanvas({
                       </span>
                     ))
                   ) : (
-                    hoveredBox.node.name
+                    localizeNodeName(hoveredBox.node, messages)
                   )}
                 </div>
                 <div className="tooltip-meta">
                   <span>{formatBytes(hoveredBox.node.allocated_bytes)}</span>
                   <span>{formatPercent(hoveredBox.node.allocated_bytes, root.allocated_bytes)}</span>
-                  <span>{formatCount(hoveredBox.node.file_count)} 个文件</span>
+                  <span>
+                    {messages.treemap.fileCount(
+                      formatCount(hoveredBox.node.file_count, locale),
+                      hoveredBox.node.file_count,
+                    )}
+                  </span>
                 </div>
                 {isFolded && folded && (
                   <div className="tooltip-folded">
-                    已合并 {folded.length} 层路径 · {hoveredBox.node.path}
+                    {messages.treemap.foldedHint(folded.length, hoveredBox.node.path)}
                   </div>
                 )}
               </div>
@@ -324,6 +332,7 @@ function drawRoundedRect(
 function drawNodeLabel(
   ctx: CanvasRenderingContext2D,
   node: TreemapNodeView,
+  messages: Messages,
   x: number,
   y: number,
   maxWidth: number,
@@ -337,7 +346,7 @@ function drawNodeLabel(
   const isFolded = Boolean(node.folded_segments && node.folded_segments.length > 1);
 
   if (!isFolded) {
-    const fitted = fitText(ctx, node.name, maxWidth);
+    const fitted = fitText(ctx, localizeNodeName(node, messages), maxWidth);
     ctx.fillStyle = palette.text;
     ctx.fillText(fitted, x, y);
     return ctx.measureText(fitted).width;

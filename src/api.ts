@@ -119,13 +119,13 @@ export async function openFdaSettings(): Promise<void> {
   return invoke<void>("open_fda_settings");
 }
 
-export async function pickDirectory(defaultPath?: string): Promise<string | null> {
+export async function pickDirectory(defaultPath?: string, title?: string): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const selected = await openDialog({
     directory: true,
     multiple: false,
     defaultPath,
-    title: "选择要扫描的目录",
+    title: title ?? "Choose folder to scan",
   });
   return typeof selected === "string" ? selected : null;
 }

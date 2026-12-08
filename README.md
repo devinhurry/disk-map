@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Disk Map Space Map" width="100%" />
+  <img src="docs/screenshot-en.png" alt="Disk Map Space Map" width="100%" />
 </p>
 
 ## Highlights
@@ -25,9 +25,20 @@
 - **Safe by default.** Supports Reveal in Finder and recoverable Move to Trash with confirmation and system-path guards. Never deletes permanently, and lists permission-blocked paths transparently.
 - **Shared CLI engine.** Ships a standalone `disk-map` binary backed by the same incremental cache for scripts and coding agents.
 
+## Benchmark
+
+Measured on Apple M5 (10 cores) over **40,458 directories / 269,239 files (18.64 GB)**, 5 interleaved warm runs including process startup (all methods matched 18.64 GB with 0 errors; reproduce via `python3 scripts/bench_scan.py <dir>`):
+
+| Method | Median | Range | vs Python |
+|---|---:|---:|---:|
+| Python `os.scandir` + `lstat` (1 thread) | 5.92 s | 5.62 s to 6.40 s | 1.0× |
+| macOS `du -skx` (C `fts`/`lstat`, 1 thread) | 3.16 s | 2.96 s to 3.88 s | 1.9× |
+| **Disk Map full** (`getattrlistbulk`, multi-thread) | **745 ms** | 688 ms to 782 ms | **7.9×** |
+| **Disk Map incremental** (snapshot + `FSEvents`) | **102 ms** | 67 ms to 199 ms | **58.1×** |
+
 ## Install
 
-Requires macOS, Rust, Node.js 20+, and `pnpm`.
+Download the prebuilt macOS app or CLI from [GitHub Releases](https://github.com/fancive/disk-map/releases), or build from source (requires macOS, Rust, Node.js 20+, and `pnpm`):
 
 ```bash
 pnpm install

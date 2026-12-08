@@ -25,9 +25,20 @@
 - **默认安全。** 仅提供「在访达中显示」与可恢复的「移到废纸篓」，内置系统与主目录防误删保护，并透明展示无权限目录。
 - **共享 CLI 引擎。** 同源编译 `disk-map` 命令行工具，复用同一份增量缓存，方便脚本或 Agent 直接调用。
 
+## 性能基准
+
+测试环境：Apple M5（10 核），目标目录 **40,458 个目录 / 269,239 个文件（18.64 GB）**，热缓存下 5 轮交替运行（含进程启动耗时，各方案统计体积均为 18.64 GB、0 报错；可通过 `python3 scripts/bench_scan.py <目录>` 复现）：
+
+| 方案 | 中位数 | 波动区间 | 对比 Python |
+|---|---:|---:|---:|
+| Python `os.scandir` + `lstat`（单线程） | 5.92 s | 5.62 s ~ 6.40 s | 1.0× |
+| macOS `du -skx`（C `fts`/`lstat`，单线程） | 3.16 s | 2.96 s ~ 3.88 s | 1.9× |
+| **Disk Map 全量**（`getattrlistbulk`，多线程） | **745 ms** | 688 ms ~ 782 ms | **7.9×** |
+| **Disk Map 增量**（本地快照 + `FSEvents`） | **102 ms** | 67 ms ~ 199 ms | **58.1×** |
+
 ## 安装
 
-需要 macOS、Rust、Node.js 20+ 与 `pnpm`。
+可直接前往 [GitHub Releases](https://github.com/fancive/disk-map/releases) 下载 macOS 应用或命令行预编译包，或从源码构建（需要 macOS、Rust、Node.js 20+ 与 `pnpm`）：
 
 ```bash
 pnpm install

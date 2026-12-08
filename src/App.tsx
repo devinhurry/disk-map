@@ -21,6 +21,7 @@ import { TopHeader } from "./components/TopHeader";
 import { TrashConfirmModal } from "./components/TrashConfirmModal";
 import { TreemapCanvas } from "./components/TreemapCanvas";
 import { VolumeSummary } from "./components/VolumeSummary";
+import { localizeNodeName, useI18n } from "./i18n";
 import type {
   AccessError,
   DeepCulprit,
@@ -29,7 +30,7 @@ import type {
   TreemapNodeView,
   ViewPayload,
 } from "./types";
-import { formatBytes } from "./utils/format";
+import { formatBytes, formatCount } from "./utils/format";
 
 type ActiveTab = "map" | "details" | "errors";
 
@@ -49,6 +50,7 @@ function findNodeByKey(node: TreemapNodeView, key: string): TreemapNodeView | nu
 }
 
 export function App() {
+  const { locale, messages } = useI18n();
   const [view, setView] = useState<ViewPayload | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("map");
   const [maxDepth, setMaxDepth] = useState<number>(0);
@@ -268,7 +270,7 @@ export function App() {
   }
 
   async function handlePickFolder() {
-    const picked = await pickDirectory(view?.root_path);
+    const picked = await pickDirectory(view?.root_path, messages.header.menu.pickFolderTitle);
     if (picked) {
       await loadRoot(picked, maxDepth, false);
     }
@@ -356,7 +358,7 @@ export function App() {
     <div className="app-shell">
       <TopHeader
         rootName={rootTitle}
-        rootPath={view?.root_path ?? "正在加载..."}
+        rootPath={view?.root_path ?? messages.header.loadingRootPath}
         scanning={scanning}
         progress={progress}
         lastMode={view?.last_mode ?? "full"}
@@ -376,7 +378,11 @@ export function App() {
       {errorToast && (
         <div className="error-toast" role="alert">
           <span>{errorToast}</span>
-          <button type="button" onClick={() => setErrorToast(null)} aria-label="关闭提示">
+          <button
+            type="button"
+            onClick={() => setErrorToast(null)}
+            aria-label={messages.toast.close}
+          >
             ×
           </button>
         </div>
@@ -386,28 +392,30 @@ export function App() {
         <>
           <VolumeSummary volume={view.volume} />
 
-          <nav className="tab-bar" aria-label="主视图切换">
+          <nav className="tab-bar" aria-label={messages.tabs.ariaLabel}>
             <button
               type="button"
               className={`tab-btn ${activeTab === "map" ? "active" : ""}`}
               onClick={() => setActiveTab("map")}
             >
-              空间地图
+              {messages.tabs.map}
             </button>
             <button
               type="button"
               className={`tab-btn ${activeTab === "details" ? "active" : ""}`}
               onClick={() => setActiveTab("details")}
             >
-              磁盘详情
+              {messages.tabs.details}
             </button>
             <button
               type="button"
               className={`tab-btn ${activeTab === "errors" ? "active" : ""}`}
               onClick={handleOpenErrorsTab}
             >
-              <span>无法访问</span>
-              {view.error_count > 0 && <span className="tab-count">{view.error_count}</span>}
+              <span>{messages.tabs.errors}</span>
+              {view.error_count > 0 && (
+                <span className="tab-count">{formatCount(view.error_count, locale)}</span>
+              )}
             </button>
           </nav>
 
@@ -420,8 +428,8 @@ export function App() {
                       type="button"
                       className="btn-up"
                       disabled={view.breadcrumbs.length <= 1}
-                      title="返回上一级"
-                      aria-label="返回上一级"
+                      title={messages.toolbar.goUp}
+                      aria-label={messages.toolbar.goUp}
                       onClick={() => {
                         if (view.breadcrumbs.length > 1) {
                           handleNavigateNode(view.breadcrumbs[view.breadcrumbs.length - 2].id);
@@ -434,7 +442,7 @@ export function App() {
                       </svg>
                     </button>
 
-                    <div className="breadcrumbs" aria-label="目录路径导航">
+                    <div className="breadcrumbs" aria-label={messages.toolbar.breadcrumbsAria}>
                       {view.breadcrumbs.length > 4 ? (
                         <>
                           <span className="crumb-item">
@@ -453,7 +461,7 @@ export function App() {
                             <button
                               type="button"
                               className={`crumb-btn crumb-ellipsis-btn ${crumbMenuOpen ? "open" : ""}`}
-                              aria-label="展开折叠的上级目录"
+                              aria-label={messages.toolbar.expandCollapsedCrumbs}
                               aria-expanded={crumbMenuOpen}
                               aria-haspopup="menu"
                               onClick={() => setCrumbMenuOpen((open) => !open)}
@@ -461,7 +469,11 @@ export function App() {
                               …
                             </button>
                             {crumbMenuOpen && (
-                              <div className="crumb-dropdown" role="menu" aria-label="折叠的上级目录">
+                              <div
+                                className="crumb-dropdown"
+                                role="menu"
+                                aria-label={messages.toolbar.collapsedCrumbsMenu}
+                              >
                                 {view.breadcrumbs.slice(1, -2).map((ancestor) => (
                                   <button
                                     key={ancestor.id}
@@ -520,21 +532,22 @@ export function App() {
 
                   <div className="map-controls">
                     <span className="current-dir-stat">
-                      当前目录 <strong>{formatBytes(view.current_allocated_bytes)}</strong>
+                      {messages.toolbar.currentFolder}{" "}
+                      <strong>{formatBytes(view.current_allocated_bytes)}</strong>
                     </span>
                     <label className="depth-control" htmlFor="depth-select">
-                      <span>层级</span>
+                      <span>{messages.toolbar.depthLabel}</span>
                       <select
                         id="depth-select"
                         name="depth"
                         value={maxDepth}
                         onChange={(e) => handleDepthChange(Number(e.target.value))}
                       >
-                        <option value={0}>自动</option>
-                        <option value={1}>一层</option>
-                        <option value={2}>二层</option>
-                        <option value={3}>三层</option>
-                        <option value={4}>四层</option>
+                        <option value={0}>{messages.toolbar.depthAuto}</option>
+                        <option value={1}>{messages.toolbar.depth1}</option>
+                        <option value={2}>{messages.toolbar.depth2}</option>
+                        <option value={3}>{messages.toolbar.depth3}</option>
+                        <option value={4}>{messages.toolbar.depth4}</option>
                       </select>
                     </label>
                   </div>
@@ -568,7 +581,7 @@ export function App() {
                   onReveal={(p) => revealPath(p).catch(showError)}
                   onRequestTrash={(node) =>
                     setPendingTrash({
-                      name: node.name,
+                      name: localizeNodeName(node, messages),
                       path: node.path,
                       allocatedBytes: node.allocated_bytes,
                     })
@@ -586,7 +599,7 @@ export function App() {
               onReveal={(p) => revealPath(p).catch(showError)}
               onRequestTrash={(row: DiskRowItem) =>
                 setPendingTrash({
-                  name: row.name,
+                  name: localizeNodeName(row, messages),
                   path: row.path,
                   allocatedBytes: row.allocated_bytes,
                 })
@@ -605,12 +618,14 @@ export function App() {
       ) : (
         <div className="initial-loading">
           <div className="loading-spinner" />
-          <p className="loading-title">正在高速扫描目录空间...</p>
+          <p className="loading-title">{messages.loading.scanningTitle}</p>
           {progress && (
             <p className="loading-sub">
-              已扫描 {progress.scanned_dirs.toLocaleString("zh-CN")} 个目录 ·{" "}
-              {progress.scanned_files.toLocaleString("zh-CN")} 个文件 ·{" "}
-              {formatBytes(progress.scanned_bytes)}
+              {messages.loading.progress(
+                formatCount(progress.scanned_dirs, locale),
+                formatCount(progress.scanned_files, locale),
+                formatBytes(progress.scanned_bytes),
+              )}
             </p>
           )}
         </div>

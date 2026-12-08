@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { localizeNodeName, useI18n } from "../i18n";
 import type { DeepCulprit, TreemapNodeView } from "../types";
 import { formatBytes, formatCount, formatTimestamp } from "../utils/format";
 
@@ -27,6 +28,7 @@ export function DetailSidebar({
   onReveal,
   onRequestTrash,
 }: DetailSidebarProps) {
+  const { locale, messages } = useI18n();
   const [detailsOpen, setDetailsOpen] = useState(true);
   const [copied, setCopied] = useState(false);
 
@@ -34,6 +36,7 @@ export function DetailSidebar({
   const isSummary = selected.kind === "summary";
   const isRoot = selected.path === rootPath;
   const canTrash = !isSummary && !isRoot;
+  const displayName = localizeNodeName(selected, messages);
 
   async function handleCopyPath() {
     try {
@@ -46,18 +49,18 @@ export function DetailSidebar({
   }
 
   return (
-    <aside className="detail-sidebar" aria-label="选中项详情">
+    <aside className="detail-sidebar" aria-label={messages.sidebar.ariaLabel}>
       <div className="sidebar-header">
         <div className="sidebar-title-wrap">
-          <h2 className="sidebar-title" title={selected.name}>
-            {selected.name}
+          <h2 className="sidebar-title" title={displayName}>
+            {displayName}
           </h2>
           {isDirectory && !isRoot && (
             <button
               type="button"
               className="btn-inline-icon"
-              title="进入此目录"
-              aria-label="进入此目录"
+              title={messages.sidebar.openFolder}
+              aria-label={messages.sidebar.openFolder}
               onClick={() => onDrillDown(selected)}
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -73,8 +76,8 @@ export function DetailSidebar({
             <button
               type="button"
               className="btn-inline-icon"
-              title="强制重扫此目录"
-              aria-label="强制重扫此目录"
+              title={messages.sidebar.rescanFolder}
+              aria-label={messages.sidebar.rescanFolder}
               disabled={refreshingDir}
               onClick={() => onRefreshDir(selected.path)}
             >
@@ -97,8 +100,8 @@ export function DetailSidebar({
           <button
             type="button"
             className="btn-inline-icon"
-            title={copied ? "已复制路径" : "复制完整路径"}
-            aria-label="复制完整路径"
+            title={copied ? messages.sidebar.copiedPath : messages.sidebar.copyPath}
+            aria-label={messages.sidebar.copyPath}
             onClick={handleCopyPath}
           >
             {copied ? (
@@ -120,15 +123,15 @@ export function DetailSidebar({
           type="button"
           className="sidebar-path-text"
           onClick={handleCopyPath}
-          title={`${selected.path}（点击复制）`}
+          title={messages.sidebar.pathClickToCopy(selected.path)}
         >
           {selected.path}
         </button>
         <button
           type="button"
           className="btn-inline-icon"
-          title="在访达中显示"
-          aria-label="在访达中显示"
+          title={messages.sidebar.revealInFinder}
+          aria-label={messages.sidebar.revealInFinder}
           onClick={() => onReveal(selected.path)}
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -139,15 +142,15 @@ export function DetailSidebar({
 
       {selected.folded_segments && selected.folded_segments.length > 1 && (
         <div className="sidebar-folded-note">
-          已自动合并 {selected.folded_segments.length} 层单主导路径
+          {messages.sidebar.foldedNote(selected.folded_segments.length)}
         </div>
       )}
 
       <div className="sidebar-size-row">
-        <div>
+        <div className="sidebar-size-meta">
           <div className="sidebar-size-value">{formatBytes(selected.allocated_bytes)}</div>
           <div className="sidebar-size-note">
-            {selected.complete ? "已刷新" : "部分统计（含无权限子项）"}
+            {selected.complete ? messages.sidebar.refreshed : messages.sidebar.partialStats}
           </div>
         </div>
 
@@ -164,7 +167,7 @@ export function DetailSidebar({
               <path d="M14 11v6" />
               <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
             </svg>
-            <span>移到废纸篓...</span>
+            <span>{messages.sidebar.moveToTrash}</span>
           </button>
         )}
       </div>
@@ -179,70 +182,67 @@ export function DetailSidebar({
           aria-expanded={detailsOpen}
         >
           <span className={`disclosure-arrow ${detailsOpen ? "open" : ""}`}>▸</span>
-          <span>详细信息</span>
+          <span>{messages.sidebar.details}</span>
         </button>
 
         {detailsOpen && (
           <div className="details-body">
             <dl className="meta-list">
               <div className="meta-row">
-                <dt>类型</dt>
-                <dd>
-                  {selected.kind === "directory"
-                    ? "文件夹"
-                    : selected.kind === "file"
-                      ? "文件"
-                      : "合并汇总"}
-                </dd>
+                <dt>{messages.sidebar.kindLabel}</dt>
+                <dd>{messages.sidebar.kind[selected.kind]}</dd>
               </div>
               <div className="meta-row">
-                <dt>文件数量</dt>
-                <dd>{formatCount(selected.file_count)}</dd>
+                <dt>{messages.sidebar.filesLabel}</dt>
+                <dd>{formatCount(selected.file_count, locale)}</dd>
               </div>
               {selected.kind !== "file" && (
                 <div className="meta-row">
-                  <dt>子目录数</dt>
-                  <dd>{formatCount(selected.dir_count)}</dd>
+                  <dt>{messages.sidebar.subfoldersLabel}</dt>
+                  <dd>{formatCount(selected.dir_count, locale)}</dd>
                 </div>
               )}
               <div className="meta-row">
-                <dt>最近修改</dt>
+                <dt>{messages.sidebar.modifiedLabel}</dt>
                 <dd>{formatTimestamp(selected.mtime_secs)}</dd>
               </div>
             </dl>
 
             {selected.children.length > 0 && (
               <div className="top-children">
-                <div className="top-children-label">主要占用项</div>
+                <div className="top-children-label">{messages.sidebar.topItems}</div>
                 <ul className="top-children-list">
-                  {selected.children.slice(0, 6).map((child) => (
-                    <li key={child.key}>
-                      <button
-                        type="button"
-                        className="child-row-btn"
-                        onClick={() => onSelectChild(child)}
-                        onDoubleClick={() => {
-                          if (child.kind === "directory" && child.node_id !== null) {
-                            onDrillDown(child);
-                          }
-                        }}
-                      >
-                        <span className="child-row-name" title={child.name}>
-                          {child.name}
-                        </span>
-                        <span className="child-row-size">
-                          {formatBytes(child.allocated_bytes)}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
+                  {selected.children.slice(0, 6).map((child) => {
+                    const childLabel = localizeNodeName(child, messages);
+                    return (
+                      <li key={child.key}>
+                        <button
+                          type="button"
+                          className="child-row-btn"
+                          onClick={() => onSelectChild(child)}
+                          onDoubleClick={() => {
+                            if (child.kind === "directory" && child.node_id !== null) {
+                              onDrillDown(child);
+                            }
+                          }}
+                        >
+                          <span className="child-row-name" title={childLabel}>
+                            {childLabel}
+                          </span>
+                          <span className="child-row-size">
+                            {formatBytes(child.allocated_bytes)}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
 
             {culprits.length > 0 && (
               <div className="top-children">
-                <div className="top-children-label">深层大户</div>
+                <div className="top-children-label">{messages.sidebar.deepHotspots}</div>
                 <ul className="top-children-list">
                   {culprits.slice(0, 5).map((culprit) => {
                     const lastSlash = culprit.relative_path.lastIndexOf("/");

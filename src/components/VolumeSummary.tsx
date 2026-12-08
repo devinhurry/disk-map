@@ -1,3 +1,4 @@
+import { useI18n } from "../i18n";
 import type { VolumeSummary as VolumeSummaryData } from "../types";
 import { formatBytes, formatPercent } from "../utils/format";
 
@@ -13,13 +14,14 @@ interface Segment {
 }
 
 export function VolumeSummary({ volume }: VolumeSummaryProps) {
+  const { messages } = useI18n();
   const total = Math.max(volume.total_bytes, 1);
   const segments: Segment[] = [
-    { key: "scanned", label: "已扫描目录", bytes: volume.scanned_bytes, color: "#90A58B" },
-    { key: "unlocated", label: "未定位", bytes: volume.unlocated_bytes, color: "#B8B4AC" },
-    { key: "system_other", label: "系统及其他", bytes: volume.system_and_other_bytes, color: "#CF9E85" },
-    { key: "reserved", label: "系统保留", bytes: volume.system_reserved_bytes, color: "#CCB686" },
-    { key: "available", label: "可用", bytes: volume.available_bytes, color: "#96AEBF" },
+    { key: "scanned", label: messages.volume.scanned, bytes: volume.scanned_bytes, color: "#90A58B" },
+    { key: "unlocated", label: messages.volume.unlocated, bytes: volume.unlocated_bytes, color: "#B8B4AC" },
+    { key: "system_other", label: messages.volume.systemAndOther, bytes: volume.system_and_other_bytes, color: "#CF9E85" },
+    { key: "reserved", label: messages.volume.systemReserved, bytes: volume.system_reserved_bytes, color: "#CCB686" },
+    { key: "available", label: messages.volume.available, bytes: volume.available_bytes, color: "#96AEBF" },
   ];
 
   const size = 148;
@@ -37,7 +39,7 @@ export function VolumeSummary({ volume }: VolumeSummaryProps) {
   });
 
   return (
-    <section className="volume-summary" aria-label="磁盘容量概览">
+    <section className="volume-summary" aria-label={messages.volume.ariaLabel}>
       <div className="donut-wrap">
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="donut-svg">
           <circle
@@ -67,7 +69,7 @@ export function VolumeSummary({ volume }: VolumeSummaryProps) {
           )}
         </svg>
         <div className="donut-center">
-          <span className="donut-label">总容量</span>
+          <span className="donut-label">{messages.volume.total}</span>
           <span className="donut-total">{formatBytes(volume.total_bytes)}</span>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { useI18n } from "../i18n";
 import { formatBytes } from "../utils/format";
 
 interface TrashConfirmModalProps {
@@ -17,13 +18,13 @@ export function TrashConfirmModal({
   onCancel,
   onConfirm,
 }: TrashConfirmModalProps) {
+  const { messages } = useI18n();
+
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="trash-modal-title">
       <div className="modal-sheet">
-        <h3 id="trash-modal-title">确认移到废纸篓？</h3>
-        <p className="modal-desc">
-          将以下项目移入 macOS 废纸篓（不会永久擦除，可随时在废纸篓中放回原处）：
-        </p>
+        <h3 id="trash-modal-title">{messages.trashModal.title}</h3>
+        <p className="modal-desc">{messages.trashModal.desc}</p>
         <div className="modal-target-box">
           <div className="modal-target-name">
             <span>{name}</span>
@@ -33,10 +34,10 @@ export function TrashConfirmModal({
         </div>
         <div className="modal-actions">
           <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>
-            取消
+            {messages.trashModal.cancel}
           </button>
           <button type="button" className="btn-danger-solid" onClick={onConfirm} disabled={busy}>
-            {busy ? "正在移动..." : "移到废纸篓"}
+            {busy ? messages.trashModal.moving : messages.trashModal.confirm}
           </button>
         </div>
       </div>

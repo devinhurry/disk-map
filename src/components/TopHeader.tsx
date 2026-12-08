@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 import type { ScanMode, ScanProgress } from "../types";
-import { formatDuration, formatScanMode } from "../utils/format";
+import { formatCount, formatDuration } from "../utils/format";
 
 interface TopHeaderProps {
   rootName: string;
@@ -33,6 +34,7 @@ export function TopHeader({
   onScanDataVolume,
   onOpenFda,
 }: TopHeaderProps) {
+  const { locale, setLocale, messages } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -47,13 +49,20 @@ export function TopHeader({
     return () => window.removeEventListener("mousedown", handleOutside);
   }, [menuOpen]);
 
+  const modeLabel = messages.scanMode[lastMode];
+  const durationLabel = formatDuration(lastDurationMs);
   const statusText = scanning
     ? progress
-      ? `正在扫描 · ${progress.scanned_dirs.toLocaleString("zh-CN")} 目录`
-      : "正在扫描..."
+      ? messages.header.scanningDirs(formatCount(progress.scanned_dirs, locale))
+      : messages.header.scanning
     : lastMode === "incremental"
-      ? `已刷新 · ${formatScanMode(lastMode)} ${formatDuration(lastDurationMs)}（${lastDirtyDirs} 处变动）`
-      : `已刷新 · ${formatScanMode(lastMode)} ${formatDuration(lastDurationMs)}`;
+      ? messages.header.refreshedIncremental(
+          modeLabel,
+          durationLabel,
+          formatCount(lastDirtyDirs, locale),
+          lastDirtyDirs,
+        )
+      : messages.header.refreshed(modeLabel, durationLabel);
 
   return (
     <header className="top-header">
@@ -85,7 +94,7 @@ export function TopHeader({
             className="btn-refresh"
             onClick={onRefreshIncremental}
             disabled={scanning}
-            title="使用系统变更日志极速增量刷新"
+            title={messages.header.refreshTooltip}
           >
             <svg
               className={scanning ? "icon-spin" : ""}
@@ -102,14 +111,14 @@ export function TopHeader({
               <path d="M21 12a9 9 0 1 1-2.64-6.36" />
               <polyline points="21 3 21 9 15 9" />
             </svg>
-            <span>{scanning ? "扫描中" : "刷新"}</span>
+            <span>{scanning ? messages.header.scanningButton : messages.header.refreshButton}</span>
           </button>
 
           <div className="menu-anchor" ref={menuRef}>
             <button
               type="button"
               className="btn-icon"
-              aria-label="更多操作"
+              aria-label={messages.header.moreActions}
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen((v) => !v)}
             >
@@ -130,7 +139,7 @@ export function TopHeader({
                     onRefreshFull();
                   }}
                 >
-                  全量重新扫描
+                  {messages.header.menu.fullRescan}
                 </button>
                 <button
                   type="button"
@@ -140,7 +149,7 @@ export function TopHeader({
                     onPickFolder();
                   }}
                 >
-                  切换扫描目录...
+                  {messages.header.menu.pickFolder}
                 </button>
                 <div className="menu-divider" />
                 <button
@@ -151,7 +160,7 @@ export function TopHeader({
                     onScanHome();
                   }}
                 >
-                  扫描个人主目录 (~)
+                  {messages.header.menu.scanHome}
                 </button>
                 <button
                   type="button"
@@ -161,7 +170,7 @@ export function TopHeader({
                     onScanDataVolume();
                   }}
                 >
-                  扫描整个数据卷 (/System/Volumes/Data)
+                  {messages.header.menu.scanDataVolume}
                 </button>
                 <div className="menu-divider" />
                 <button
@@ -172,8 +181,34 @@ export function TopHeader({
                     onOpenFda();
                   }}
                 >
-                  打开完全磁盘访问权限设置
+                  {messages.header.menu.openFda}
                 </button>
+                <div className="menu-divider" />
+                <div className="menu-lang-row">
+                  <span className="menu-lang-label">{messages.header.menu.language}</span>
+                  <div
+                    className="lang-toggle"
+                    role="group"
+                    aria-label={messages.header.menu.languageGroup}
+                  >
+                    <button
+                      type="button"
+                      className={`lang-toggle-btn ${locale === "en" ? "active" : ""}`}
+                      aria-pressed={locale === "en"}
+                      onClick={() => setLocale("en")}
+                    >
+                      EN
+                    </button>
+                    <button
+                      type="button"
+                      className={`lang-toggle-btn ${locale === "zh-CN" ? "active" : ""}`}
+                      aria-pressed={locale === "zh-CN"}
+                      onClick={() => setLocale("zh-CN")}
+                    >
+                      中文
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
