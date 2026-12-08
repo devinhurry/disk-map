@@ -31,6 +31,7 @@ export interface TreemapNodeView {
   dir_count: number;
   mtime_secs: number;
   complete: boolean;
+  aggregated?: boolean;
   children: TreemapNodeView[];
 }
 
@@ -59,6 +60,36 @@ export interface DiskRowItem {
   dir_count: number;
   mtime_secs: number;
   complete: boolean;
+  aggregated?: boolean;
+}
+
+export interface ExcludedEntry {
+  path: string;
+  reason: string;
+}
+
+export interface ApfsVolumeEntry {
+  device: string;
+  name: string;
+  used_bytes: number;
+}
+
+export interface ApfsContainerLedger {
+  device: string;
+  capacity_bytes: number;
+  free_bytes: number;
+  metadata_remainder_bytes: number;
+  volumes: ApfsVolumeEntry[];
+}
+
+export interface PhysicalLedger {
+  physical_device: string;
+  physical_bytes: number;
+  layout_remainder_bytes: number;
+  data_volume_device: string | null;
+  data_volume_used_bytes: number | null;
+  same_data_volume: boolean;
+  containers: ApfsContainerLedger[];
 }
 
 export interface AccessError {
@@ -76,6 +107,36 @@ export interface SearchResult {
   kind: TreeItemKind;
   allocated_bytes: number;
   complete: boolean;
+  aggregated?: boolean;
+}
+
+export interface ExcludedEntry {
+  path: string;
+  reason: string;
+}
+
+export interface ApfsVolumeEntry {
+  device: string;
+  name: string;
+  used_bytes: number;
+}
+
+export interface ApfsContainerLedger {
+  device: string;
+  capacity_bytes: number;
+  free_bytes: number;
+  metadata_remainder_bytes: number;
+  volumes: ApfsVolumeEntry[];
+}
+
+export interface PhysicalLedger {
+  physical_device: string;
+  physical_bytes: number;
+  layout_remainder_bytes: number;
+  data_volume_device: string | null;
+  data_volume_used_bytes: number | null;
+  same_data_volume: boolean;
+  containers: ApfsContainerLedger[];
 }
 
 export interface ScanProgress {
@@ -111,4 +172,8 @@ export interface ViewPayload {
   total_dirs: number;
   total_files: number;
   cancelled?: boolean;
+  include_cloud?: boolean;
+  summarize_small?: boolean;
+  excluded_paths?: ExcludedEntry[];
+  ledger?: PhysicalLedger | null;
 }

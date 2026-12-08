@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelScan,
+  expandDirectory,
   getAccessErrors,
   getDefaultRoot,
   getNodeCulprits,
@@ -37,6 +38,28 @@ import type {
 import { formatBytes, formatCount } from "./utils/format";
 
 type ActiveTab = "map" | "details" | "errors";
+
+const SUMMARIZE_SMALL_KEY = "disk-map-summarize-small";
+const INCLUDE_CLOUD_KEY = "disk-map-include-cloud";
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+  } catch {
+    // Ignore storage access failures in restricted environments.
+  }
+  return fallback;
+}
+
+function writeStoredBool(key: string, value: boolean): void {
+  try {
+    window.localStorage.setItem(key, value ? "true" : "false");
+  } catch {
+    // Ignore storage write failures in restricted environments.
+  }
+}
 
 interface PendingTrash {
   name: string;
@@ -76,6 +99,17 @@ export function App() {
   const [scanning, setScanning] = useState<boolean>(true);
   const [stopping, setStopping] = useState<boolean>(false);
   const [refreshingDir, setRefreshingDir] = useState<boolean>(false);
+  const [expandingDir, setExpandingDir] = useState<boolean>(false);
+  const [summarizeSmall, setSummarizeSmall] = useState<boolean>(() =>
+    readStoredBool(SUMMARIZE_SMALL_KEY, true),
+  );
+  const [includeCloud, setIncludeCloud] = useState<boolean>(() =>
+    readStoredBool(INCLUDE_CLOUD_KEY, false),
+  );
+  const summarizeSmallRef = useRef<boolean>(summarizeSmall);
+  const includeCloudRef = useRef<boolean>(includeCloud);
+  summarizeSmallRef.current = summarizeSmall;
+  includeCloudRef.current = includeCloud;
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [pendingTrash, setPendingTrash] = useState<PendingTrash | null>(null);
@@ -110,7 +144,13 @@ export function App() {
       setSearchResults([]);
       setSearchOpen(false);
       try {
-        const next = await openRoot(path, depth, forceFull);
+        const next = await openRoot(
+          path,
+          depth,
+          forceFull,
+          includeCloudRef.current,
+          summarizeSmallRef.current,
+        );
         setView(next);
         setSelectedNode(pickDefaultSelection(next));
         if (next.error_count > 0) {
@@ -327,13 +367,23 @@ export function App() {
     }
   }
 
-  async function handleRefreshIncremental() {
+  async function handleRefreshIncremental(overrides?: {
+    includeCloud?: boolean;
+    summarizeSmall?: boolean;
+  }) {
     if (!view || scanning) return;
+    const nextIncludeCloud = overrides?.includeCloud ?? includeCloudRef.current;
+    const nextSummarizeSmall = overrides?.summarizeSmall ?? summarizeSmallRef.current;
     setScanning(true);
     setStopping(false);
     setProgress(null);
     try {
-      const next = await refreshIncremental(view.current_node_id, maxDepth);
+      const next = await refreshIncremental(
+        view.current_node_id,
+        maxDepth,
+        nextIncludeCloud,
+        nextSummarizeSmall,
+      );
       setView(next);
       setSelectedNode(pickDefaultSelection(next));
       if (next.error_count > 0) {
@@ -356,7 +406,12 @@ export function App() {
     setStopping(false);
     setProgress(null);
     try {
-      const next = await refreshFull(view.current_node_id, maxDepth);
+      const next = await refreshFull(
+        view.current_node_id,
+        maxDepth,
+        includeCloudRef.current,
+        summarizeSmallRef.current,
+      );
       setView(next);
       setSelectedNode(pickDefaultSelection(next));
       if (next.error_count > 0) {
@@ -370,6 +425,45 @@ export function App() {
       setScanning(false);
       setStopping(false);
       setProgress(null);
+    }
+  }
+
+  async function handleToggleSummarizeSmall(nextValue: boolean) {
+    setSummarizeSmall(nextValue);
+    summarizeSmallRef.current = nextValue;
+    writeStoredBool(SUMMARIZE_SMALL_KEY, nextValue);
+    if (view && !scanning) {
+      await handleRefreshIncremental({
+        includeCloud: includeCloudRef.current,
+        summarizeSmall: nextValue,
+      });
+    }
+  }
+
+  async function handleToggleIncludeCloud(nextValue: boolean) {
+    setIncludeCloud(nextValue);
+    includeCloudRef.current = nextValue;
+    writeStoredBool(INCLUDE_CLOUD_KEY, nextValue);
+    if (view && !scanning) {
+      await handleRefreshIncremental({
+        includeCloud: nextValue,
+        summarizeSmall: summarizeSmallRef.current,
+      });
+    }
+  }
+
+  async function handleExpandDirectory(nodeId: number) {
+    if (!view || expandingDir) return;
+    setExpandingDir(true);
+    try {
+      const next = await expandDirectory(nodeId, maxDepth, view.current_node_id);
+      setView(next);
+      const updated = findNodeByKey(next.tree, `dir:${nodeId}`);
+      setSelectedNode(updated ?? pickDefaultSelection(next));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setExpandingDir(false);
     }
   }
 
@@ -491,7 +585,11 @@ export function App() {
         lastDirtyDirs={view?.last_dirty_dirs ?? 0}
         themePreference={themePreference}
         onThemeChange={setThemePreference}
-        onRefreshIncremental={handleRefreshIncremental}
+        summarizeSmall={summarizeSmall}
+        includeCloud={includeCloud}
+        onToggleSummarizeSmall={handleToggleSummarizeSmall}
+        onToggleIncludeCloud={handleToggleIncludeCloud}
+        onRefreshIncremental={() => handleRefreshIncremental()}
         onCancelScan={handleCancelScan}
         onRefreshFull={handleRefreshFull}
         onPickFolder={handlePickFolder}
@@ -541,8 +639,10 @@ export function App() {
               onClick={handleOpenErrorsTab}
             >
               <span>{messages.tabs.errors}</span>
-              {view.error_count > 0 && (
-                <span className="tab-count">{formatCount(view.error_count, locale)}</span>
+              {view.error_count + (view.excluded_paths?.length ?? 0) > 0 && (
+                <span className="tab-count">
+                  {formatCount(view.error_count + (view.excluded_paths?.length ?? 0), locale)}
+                </span>
               )}
             </button>
           </nav>
@@ -839,12 +939,14 @@ export function App() {
                   rootPath={view.root_path}
                   culprits={activeCulprits}
                   refreshingDir={refreshingDir}
+                  expandingDir={expandingDir}
                   onDrillDown={(node) => {
                     if (node.node_id !== null) handleNavigateNode(node.node_id);
                   }}
                   onSelectChild={(child) => setSelectedNode(child)}
                   onNavigateCulprit={handleNavigateCulprit}
                   onRefreshDir={handleRefreshDirectory}
+                  onExpandDirectory={handleExpandDirectory}
                   onReveal={(p) => revealPath(p).catch(showError)}
                   onRequestTrash={(node) =>
                     setPendingTrash({
@@ -862,6 +964,8 @@ export function App() {
             <DiskDetailsView
               directRows={view.direct_rows}
               largestFiles={view.largest_files}
+              ledger={view.ledger}
+              scannedBytes={view.volume.scanned_bytes}
               onDrillDown={(nodeId) => handleNavigateNode(nodeId)}
               onReveal={(p) => revealPath(p).catch(showError)}
               onRequestTrash={(row: DiskRowItem) =>
@@ -877,8 +981,12 @@ export function App() {
           {activeTab === "errors" && (
             <AccessErrorsView
               errors={errors}
+              excludedPaths={view.excluded_paths ?? []}
+              includeCloud={includeCloud}
+              scanning={scanning}
               onOpenFda={() => openFdaSettings().catch(showError)}
               onRefreshFull={handleRefreshFull}
+              onEnableIncludeCloud={() => handleToggleIncludeCloud(true)}
             />
           )}
         </>

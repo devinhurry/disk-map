@@ -16,6 +16,10 @@ interface TopHeaderProps {
   lastDirtyDirs: number;
   themePreference: ThemePreference;
   onThemeChange: (pref: ThemePreference) => void;
+  summarizeSmall: boolean;
+  includeCloud: boolean;
+  onToggleSummarizeSmall: (next: boolean) => void;
+  onToggleIncludeCloud: (next: boolean) => void;
   onRefreshIncremental: () => void;
   onCancelScan: () => void;
   onRefreshFull: () => void;
@@ -37,6 +41,10 @@ export function TopHeader({
   lastDirtyDirs,
   themePreference,
   onThemeChange,
+  summarizeSmall,
+  includeCloud,
+  onToggleSummarizeSmall,
+  onToggleIncludeCloud,
   onRefreshIncremental,
   onCancelScan,
   onRefreshFull,
@@ -217,6 +225,25 @@ export function TopHeader({
                 >
                   {messages.header.menu.openFda}
                 </button>
+                <div className="menu-divider" />
+                <label className={`menu-checkbox-row${scanning ? " is-disabled" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={summarizeSmall}
+                    disabled={scanning}
+                    onChange={(e) => onToggleSummarizeSmall(e.target.checked)}
+                  />
+                  <span>{messages.header.menu.summarizeSmall}</span>
+                </label>
+                <label className={`menu-checkbox-row${scanning ? " is-disabled" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={includeCloud}
+                    disabled={scanning}
+                    onChange={(e) => onToggleIncludeCloud(e.target.checked)}
+                  />
+                  <span>{messages.header.menu.includeCloud}</span>
+                </label>
                 <div className="menu-divider" />
                 <div className="menu-lang-row">
                   <span className="menu-lang-label">{messages.header.menu.theme}</span>

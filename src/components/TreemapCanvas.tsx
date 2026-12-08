@@ -189,7 +189,7 @@ export function TreemapCanvas({
 
       const shadeIdx = Math.max(0, Math.min(box.depth - 1, palette.shades.length - 1));
       let fill = palette.shades[shadeIdx];
-      if (box.node.kind === "summary") {
+      if (box.node.kind === "summary" || box.node.aggregated) {
         fill = palette.shades[Math.min(shadeIdx + 1, palette.shades.length - 1)];
       }
 
@@ -326,12 +326,17 @@ export function TreemapCanvas({
               >
                 <div className="tooltip-name">
                   {isFolded && folded ? (
-                    folded.map((seg, idx) => (
-                      <span key={`${seg}-${idx}`}>
-                        {idx > 0 && <span className="tooltip-sep"> / </span>}
-                        {seg}
-                      </span>
-                    ))
+                    <>
+                      {folded.map((seg, idx) => (
+                        <span key={`${seg}-${idx}`}>
+                          {idx > 0 && <span className="tooltip-sep"> / </span>}
+                          {seg}
+                        </span>
+                      ))}
+                      {hoveredBox.node.kind === "directory" && hoveredBox.node.aggregated && (
+                        <span className="tooltip-sep"> · {messages.summary.suffix}</span>
+                      )}
+                    </>
                   ) : (
                     localizeNodeName(hoveredBox.node, messages)
                   )}
@@ -405,7 +410,11 @@ function drawNodeLabel(
     return ctx.measureText(fitted).width;
   }
 
-  const fullChain = node.folded_segments!.join(" / ");
+  const baseChain = node.folded_segments!.join(" / ");
+  const fullChain =
+    node.kind === "directory" && node.aggregated
+      ? `${baseChain} · ${messages.summary.suffix}`
+      : baseChain;
   const fitted = fitText(ctx, fullChain, maxWidth);
   const parts = fitted.split(" / ");
   let cursorX = x;

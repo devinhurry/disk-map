@@ -736,6 +736,7 @@ dependencies = [
  "bincode",
  "crossbeam-deque",
  "libc",
+ "plist",
  "rustc-hash",
  "serde",
  "serde_json",

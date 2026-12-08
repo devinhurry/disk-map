@@ -4,20 +4,29 @@ pub mod fsevents;
 pub mod incremental;
 pub mod macos_scan;
 pub mod model;
+pub mod policy;
 pub mod snapshot;
 pub mod volume;
 
 pub use actions::{move_to_trash, open_full_disk_access_settings, reveal_in_finder};
 pub use compat::export_disk_audit_compat;
-pub use incremental::{apply_path_removed, refresh_subtree, run_full_scan, run_incremental_scan};
+pub use incremental::{
+    apply_path_removed, refresh_subtree, run_full_scan, run_incremental_scan, MAX_FULL_AGE_SECS,
+};
 pub use macos_scan::ScanOptions;
 pub use model::{
-    AccessError, BreadcrumbItem, DeepCulprit, DirNode, DiskRowItem, FileEntry, ScanMode,
-    ScanProgress, ScanSnapshot, SearchResult, TreeItemKind, TreemapNodeView, ViewPayload,
-    VolumeSummary,
+    AccessError, ApfsContainerLedger, ApfsVolumeEntry, BreadcrumbItem, DeepCulprit, DirNode,
+    DiskRowItem, ExcludedEntry, FileEntry, PhysicalLedger, ScanMode, ScanProgress, ScanSnapshot,
+    SearchResult, TreeItemKind, TreemapNodeView, ViewPayload, VolumeSummary,
+};
+pub use policy::{
+    canonical_data_path, default_cloud_exclusions, is_known_small_file_component,
+    should_aggregate_dir, DENSE_SMALL_MIN_FILES, DENSE_SMALL_RATIO, SMALL_FILE_BYTES,
 };
 pub use snapshot::{default_cache_dir, load_snapshot, save_snapshot, snapshot_file_for_root};
-pub use volume::measure_volume;
+pub use volume::{
+    measure_volume, measure_volume_and_ledger, measure_volume_with_ledger, probe_physical_ledger,
+};
 
 #[cfg(test)]
 mod tests {
@@ -391,6 +400,7 @@ mod tests {
         let opts = ScanOptions {
             threads: 4,
             cancel: Some(Arc::new(AtomicBool::new(true))),
+            ..ScanOptions::default()
         };
         let snap = macos_scan::scan_full(root, &opts, 0, |_| {}).unwrap();
         assert!(snap.cancelled);
@@ -400,5 +410,131 @@ mod tests {
         let view = snap.build_view(0, 3, vol);
         assert!(view.cancelled);
         assert!(!view.current_complete);
+    }
+
+    #[test]
+    fn small_file_dirs_aggregate_and_expand_on_demand() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        fs::create_dir_all(root.join(".git/objects/pack")).unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+
+        write_bytes(&root.join(".git/objects/pack/pack.bin"), 128 * 1024);
+        write_bytes(&root.join("node_modules/pkg/index.js"), 128 * 1024);
+        write_bytes(&root.join("src/app.bin"), 128 * 1024);
+
+        let mut snap = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
+        let snap_root = std::path::Path::new(&snap.root_path);
+        let git_id = snap
+            .find_node_by_path(&snap_root.join(".git").to_string_lossy())
+            .unwrap();
+        let nm_id = snap
+            .find_node_by_path(&snap_root.join("node_modules").to_string_lossy())
+            .unwrap();
+        let src_id = snap
+            .find_node_by_path(&snap_root.join("src").to_string_lossy())
+            .unwrap();
+
+        assert!(snap.nodes[git_id as usize].aggregated);
+        assert!(snap.nodes[nm_id as usize].aggregated);
+        assert!(!snap.nodes[src_id as usize].aggregated);
+        assert!(!snap.nodes[0].aggregated);
+
+        let vol = measure_volume(root, snap.nodes[0].total_allocated_bytes, false);
+        let view = snap.build_view(0, 0, vol.clone());
+
+        let git_tile = view
+            .tree
+            .children
+            .iter()
+            .find(|c| c.node_id == Some(git_id))
+            .expect(".git tile should exist");
+        assert!(git_tile.aggregated);
+        assert!(git_tile.children.is_empty());
+
+        let nm_tile = view
+            .tree
+            .children
+            .iter()
+            .find(|c| c.node_id == Some(nm_id))
+            .expect("node_modules tile should exist");
+        assert!(nm_tile.aggregated);
+        assert!(nm_tile.children.is_empty());
+
+        // Direct navigation into an aggregated dir (depth == 0) shows its children.
+        let drilled_nm = snap.build_view(nm_id, 0, vol.clone());
+        assert!(!drilled_nm.tree.children.is_empty());
+
+        // On-demand expand clears aggregated flag and renders children from parent view.
+        assert!(snap.expand_node(git_id));
+        assert!(!snap.nodes[git_id as usize].aggregated);
+        let expanded_view = snap.build_view(0, 0, vol);
+        let git_expanded = expanded_view
+            .tree
+            .children
+            .iter()
+            .find(|c| c.node_id == Some(git_id) || c.folded_segments.first().map(|s| s.as_str()) == Some(".git"))
+            .expect(".git expanded tile should exist");
+        assert!(!git_expanded.aggregated);
+        assert!(!git_expanded.children.is_empty());
+    }
+
+    #[test]
+    fn seven_day_staleness_triggers_full_rescan() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("work")).unwrap();
+        write_bytes(&root.join("work/data.bin"), 32 * 1024);
+
+        let mut snap = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
+        assert!(snap.full_verified_at_unix > 1);
+
+        // Simulate a snapshot older than 7 days.
+        snap.full_verified_at_unix = 1;
+        snap.last_mode = ScanMode::Incremental;
+
+        run_incremental_scan(&mut snap, &ScanOptions::default(), |_| {}).unwrap();
+        assert_eq!(snap.last_mode, ScanMode::Full);
+        assert!(snap.full_verified_at_unix > 1);
+
+        // Option mismatch should also force a full rescan.
+        snap.last_mode = ScanMode::Incremental;
+        let opts_cloud = ScanOptions {
+            include_cloud: true,
+            ..ScanOptions::default()
+        };
+        run_incremental_scan(&mut snap, &opts_cloud, |_| {}).unwrap();
+        assert_eq!(snap.last_mode, ScanMode::Full);
+        assert!(snap.include_cloud);
+    }
+
+    #[test]
+    fn measure_volume_and_ledger_returns_valid_summary_and_macos_ledger() {
+        let tmp = TempDir::new().unwrap();
+        let (summary, ledger) = measure_volume_and_ledger(tmp.path(), 64 * 1024, false);
+        assert!(summary.total_bytes > 0);
+        assert!(summary.scanned_bytes <= summary.total_bytes);
+
+        #[cfg(target_os = "macos")]
+        {
+            let ledger = ledger.expect("macOS should probe APFS physical ledger");
+            assert_eq!(ledger.physical_device, "disk0");
+            assert!(ledger.physical_bytes > 0);
+            assert!(!ledger.containers.is_empty());
+            if ledger.same_data_volume {
+                let sum = summary.scanned_bytes
+                    + summary.unlocated_bytes
+                    + summary.system_and_other_bytes
+                    + summary.system_reserved_bytes
+                    + summary.available_bytes;
+                assert_eq!(sum, summary.total_bytes);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = ledger;
+        }
     }
 }

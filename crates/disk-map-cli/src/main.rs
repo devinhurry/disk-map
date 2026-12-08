@@ -1,8 +1,9 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use disk_map_core::{
-    default_cache_dir, export_disk_audit_compat, load_snapshot, measure_volume, refresh_subtree,
-    run_full_scan, run_incremental_scan, save_snapshot, ScanMode, ScanOptions, ScanSnapshot,
+    default_cache_dir, export_disk_audit_compat, load_snapshot, measure_volume_and_ledger,
+    refresh_subtree, run_full_scan, run_incremental_scan, save_snapshot, ScanMode, ScanOptions,
+    ScanSnapshot,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,12 @@ enum Commands {
         /// Force a fresh full scan instead of incremental update
         #[arg(long)]
         full: bool,
+        /// Include cloud-synced folders (Desktop, Documents, iCloud, CloudStorage)
+        #[arg(long)]
+        include_cloud: bool,
+        /// Disable automatic summarization of small-file directories (.git, node_modules, etc.)
+        #[arg(long)]
+        no_summarize_small: bool,
         /// Do not read or write the local snapshot cache
         #[arg(long)]
         no_cache: bool,
@@ -79,6 +86,8 @@ fn main() -> Result<()> {
         Commands::Scan {
             path,
             full,
+            include_cloud,
+            no_summarize_small,
             no_cache,
             top,
             max_depth,
@@ -89,7 +98,11 @@ fn main() -> Result<()> {
         } => {
             let root = fs::canonicalize(&path)
                 .with_context(|| format!("无法解析路径: {}", path.display()))?;
-            let opts = ScanOptions::default();
+            let opts = ScanOptions {
+                include_cloud,
+                summarize_small: !no_summarize_small,
+                ..ScanOptions::default()
+            };
 
             let snap = if !full && !no_cache {
                 if let Some(mut cached) = load_snapshot(&cache_dir, &root) {
@@ -110,12 +123,12 @@ fn main() -> Result<()> {
             let rendered = match format {
                 OutputFormat::Text => render_text(&snap, top),
                 OutputFormat::Json => {
-                    let vol = measure_volume(
+                    let (vol, ledger) = measure_volume_and_ledger(
                         &root,
                         snap.nodes[0].total_allocated_bytes,
-                        !snap.errors.is_empty(),
+                        !snap.errors.is_empty() || !snap.excluded_paths.is_empty(),
                     );
-                    let view = snap.build_view(0, max_depth, vol);
+                    let view = snap.build_view_with_ledger(0, max_depth, vol, ledger);
                     serde_json::to_string_pretty(&view)?
                 }
                 OutputFormat::AuditJson => {

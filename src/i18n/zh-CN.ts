@@ -7,6 +7,7 @@ export const zhCN: Messages = {
     subtree_refresh: "局部刷新",
   },
   summary: {
+    suffix: "汇总",
     git: ".git · 汇总",
     otherItems: "其余项目 · 汇总",
     looseFiles: "零散文件 · 汇总",
@@ -34,6 +35,8 @@ export const zhCN: Messages = {
       scanHome: "扫描个人主目录 (~)",
       scanDataVolume: "扫描整个数据卷 (/System/Volumes/Data)",
       openFda: "打开完全磁盘访问权限设置",
+      summarizeSmall: "合并小文件目录",
+      includeCloud: "包含桌面与云盘",
       theme: "主题",
       themeGroup: "切换主题",
       themeAuto: "自动",
@@ -104,6 +107,8 @@ export const zhCN: Messages = {
     refreshed: "已刷新",
     partialStats: "部分统计（含无权限子项）",
     moveToTrash: "移到废纸篓...",
+    expandContents: "查看内部文件",
+    expandingContents: "正在展开...",
     details: "详细信息",
     kindLabel: "类型",
     kind: {
@@ -121,6 +126,17 @@ export const zhCN: Messages = {
     viewSwitchAria: "详情视图切换",
     directItems: (count: string) => `当前目录子项（${count}）`,
     largestFiles: (count: string) => `子树最大文件（${count}）`,
+    apfsLedger: "物理盘与 APFS 总账",
+    ledger: {
+      unavailable: "当前目录暂不可用物理盘与 APFS 总账信息。",
+      diskImagesNote: "仅展示当前物理盘上的 APFS 容器，已排除挂载的磁盘映像。",
+      containerLabel: (device: string) => `APFS 容器 · ${device}`,
+      metadataAndOverhead: "元数据与开销",
+      freeSpace: "空闲",
+      partitionRemainder: "分区布局余量",
+      mappedInSpaceMap: "空间地图已统计",
+      unlocatedOnDataVolume: "Data 卷未定位差额",
+    },
     columns: {
       nameAndPath: "名称与路径",
       size: "占用空间",
@@ -135,16 +151,35 @@ export const zhCN: Messages = {
   },
   errors: {
     bannerTitle: (count: string) => `存在 ${count} 个无法读取的路径`,
+    bannerTitleCombined: (errCount: string, _errRaw: number, excludedCount: string) =>
+      `${errCount} 个无法访问 · ${excludedCount} 个默认未扫描`,
+    bannerTitleExcludedOnly: (count: string) => `${count} 个路径默认未扫描`,
     bannerDesc:
       "macOS 默认会拦截邮件、信息容器及部分系统目录。为 Disk Map 开启「完全磁盘访问权限」后重新扫描，即可补齐未定位空间。",
+    bannerDescExcludedOnly:
+      "桌面、文稿与云盘同步目录默认跳过，以避免触发 iCloud 或云盘按需下载。可点击右侧按钮一键开启扫描。",
     openSettings: "打开系统权限设置",
     rescanAfterGranting: "授权后重新扫描",
-    searchPlaceholder: "筛选无法访问的路径...",
+    includeCloudButton: "开启桌面与云盘扫描",
+    searchPlaceholder: "筛选无法访问或默认跳过的路径...",
     shownCount: (shown: string, total: string) => `显示 ${shown} / ${total} 条`,
     columns: {
       path: "路径",
+      status: "状态",
       reason: "原因",
       detail: "系统详情",
+    },
+    status: {
+      inaccessible: "无法访问",
+      excluded: "默认未扫描",
+    },
+    excludedReasons: {
+      cloud_sync: "桌面与云盘同步目录",
+      self_cache: "Disk Map 自身缓存",
+    },
+    excludedDetails: {
+      cloud_sync: "默认跳过，避免触发 iCloud 或云盘按需下载",
+      self_cache: "已排除应用自身缓存目录",
     },
     reasons: {
       permission_denied: "无访问权限",

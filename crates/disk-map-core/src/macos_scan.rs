@@ -1,7 +1,8 @@
 use crate::model::{
-    AccessError, DirNode, FileEntry, ScanMode, ScanProgress, ScanSnapshot,
+    AccessError, DirNode, ExcludedEntry, FileEntry, ScanMode, ScanProgress, ScanSnapshot,
     MAX_TOP_FILES_PER_DIR, SNAPSHOT_SCHEMA_VERSION,
 };
+use crate::policy::{build_exclusions, exclusion_reason, should_aggregate_dir, SMALL_FILE_BYTES};
 use crossbeam_deque::{Injector, Steal, Worker};
 use rustc_hash::FxHashSet;
 use std::ffi::CString;
@@ -16,6 +17,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub struct ScanOptions {
     pub threads: usize,
     pub cancel: Option<Arc<AtomicBool>>,
+    pub include_cloud: bool,
+    pub summarize_small: bool,
 }
 
 impl Default for ScanOptions {
@@ -26,6 +29,8 @@ impl Default for ScanOptions {
         Self {
             threads: cores.clamp(4, 8),
             cancel: None,
+            include_cloud: false,
+            summarize_small: true,
         }
     }
 }
@@ -43,6 +48,7 @@ pub struct RawSubdir {
 pub struct DirDirectScan {
     pub self_allocated_bytes: u64,
     pub direct_file_count: u32,
+    pub small_file_count: u32,
     pub top_files: Vec<FileEntry>,
     pub subdirs: Vec<RawSubdir>,
     pub errors: Vec<AccessError>,
@@ -123,6 +129,7 @@ mod macos_bulk {
         let mut out = DirDirectScan {
             self_allocated_bytes: 0,
             direct_file_count: 0,
+            small_file_count: 0,
             top_files: Vec::new(),
             subdirs: Vec::new(),
             errors: Vec::new(),
@@ -338,6 +345,9 @@ mod macos_bulk {
                 match obj_type {
                     VREG => {
                         out.direct_file_count = out.direct_file_count.saturating_add(1);
+                        if alloc_size <= SMALL_FILE_BYTES {
+                            out.small_file_count = out.small_file_count.saturating_add(1);
+                        }
                         if link_count > 1 && file_id != 0 {
                             let mut set = hardlinks.lock().unwrap();
                             if !set.insert((dev_id, file_id)) {
@@ -408,6 +418,7 @@ mod fallback_scan {
         let mut out = DirDirectScan {
             self_allocated_bytes: 0,
             direct_file_count: 0,
+            small_file_count: 0,
             top_files: Vec::new(),
             subdirs: Vec::new(),
             errors: Vec::new(),
@@ -467,7 +478,11 @@ mod fallback_scan {
                     mtime_secs: meta.mtime(),
                 });
             } else if ft.is_file() {
+                let alloc = meta.blocks().saturating_mul(512);
                 out.direct_file_count = out.direct_file_count.saturating_add(1);
+                if alloc <= SMALL_FILE_BYTES {
+                    out.small_file_count = out.small_file_count.saturating_add(1);
+                }
                 if meta.nlink() > 1 {
                     let mut set = hardlinks.lock().unwrap();
                     if !set.insert((meta.dev(), meta.ino())) {
@@ -475,7 +490,6 @@ mod fallback_scan {
                         continue;
                     }
                 }
-                let alloc = meta.blocks().saturating_mul(512);
                 out.self_allocated_bytes = out.self_allocated_bytes.saturating_add(alloc);
                 insert_top_file(
                     &mut out.top_files,
@@ -592,12 +606,17 @@ where
         mtime_secs: root_meta.mtime(),
         complete: true,
         alive: true,
+        aggregated: false,
         children: Vec::new(),
         top_files: Vec::new(),
     };
 
     let nodes = Arc::new(Mutex::new(vec![root_node]));
     let errors = Arc::new(Mutex::new(Vec::<AccessError>::new()));
+    let exclusions = Arc::new(build_exclusions(options.include_cloud, &canonical));
+    let excluded_paths = Arc::new(Mutex::new(Vec::<ExcludedEntry>::new()));
+    let excluded_seen = Arc::new(Mutex::new(FxHashSet::<String>::default()));
+    let summarize_small = options.summarize_small;
     let hardlinks = Arc::new(Mutex::new(FxHashSet::<(u64, u64)>::default()));
     let visited_dirs = Arc::new(Mutex::new({
         let mut s = FxHashSet::default();
@@ -634,6 +653,9 @@ where
             let pending = Arc::clone(&pending);
             let nodes = Arc::clone(&nodes);
             let errors = Arc::clone(&errors);
+            let exclusions = Arc::clone(&exclusions);
+            let excluded_paths = Arc::clone(&excluded_paths);
+            let excluded_seen = Arc::clone(&excluded_seen);
             let hardlinks = Arc::clone(&hardlinks);
             let visited_dirs = Arc::clone(&visited_dirs);
             let scanned_dirs = Arc::clone(&scanned_dirs);
@@ -729,6 +751,17 @@ where
                         let mut arena = nodes.lock().unwrap();
                         let mut child_ids = Vec::with_capacity(direct.subdirs.len());
                         for sub in direct.subdirs {
+                            if let Some(reason) = exclusion_reason(&sub.path, &exclusions) {
+                                let path_str = sub.path.display().to_string();
+                                let mut seen = excluded_seen.lock().unwrap();
+                                if seen.insert(path_str.clone()) {
+                                    excluded_paths.lock().unwrap().push(ExcludedEntry {
+                                        path: path_str,
+                                        reason: reason.to_string(),
+                                    });
+                                }
+                                continue;
+                            }
                             let cid = arena.len() as u32;
                             arena.push(DirNode {
                                 id: cid,
@@ -744,6 +777,7 @@ where
                                 mtime_secs: sub.mtime_secs,
                                 complete: false,
                                 alive: true,
+                                aggregated: false,
                                 children: Vec::new(),
                                 top_files: Vec::new(),
                             });
@@ -758,6 +792,13 @@ where
                             cur.direct_file_count = direct.direct_file_count;
                             cur.top_files = direct.top_files;
                             cur.complete = direct.complete;
+                            cur.aggregated = job.node_id != 0
+                                && summarize_small
+                                && should_aggregate_dir(
+                                    &cur.name,
+                                    direct.direct_file_count,
+                                    direct.small_file_count,
+                                );
                             cur.children = child_ids;
                         }
                     }
@@ -818,6 +859,11 @@ where
         .map_err(|_| "internal lock error".to_string())?
         .into_inner()
         .unwrap();
+    let mut excluded_paths = Arc::try_unwrap(excluded_paths)
+        .map_err(|_| "internal lock error".to_string())?
+        .into_inner()
+        .unwrap();
+    excluded_paths.sort_by(|a, b| a.path.cmp(&b.path));
 
     if was_cancelled {
         if let Some(root) = nodes.get_mut(0) {
@@ -825,12 +871,17 @@ where
         }
     }
 
+    let now = unix_now();
     let mut snapshot = ScanSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         root_path: canonical.display().to_string(),
         root_dev,
         fsevent_id,
-        scanned_at_unix: unix_now(),
+        scanned_at_unix: now,
+        full_verified_at_unix: now,
+        include_cloud: options.include_cloud,
+        summarize_small: options.summarize_small,
+        excluded_paths,
         last_mode: ScanMode::Full,
         last_duration_ms: started.elapsed().as_millis() as u64,
         last_dirty_dirs: nodes.len(),

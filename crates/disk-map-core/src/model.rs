@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 pub const MAX_TOP_FILES_PER_DIR: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +38,8 @@ pub struct DirNode {
     pub mtime_secs: i64,
     pub complete: bool,
     pub alive: bool,
+    #[serde(default)]
+    pub aggregated: bool,
     /// Child directory node IDs sorted by `total_allocated_bytes` descending.
     pub children: Vec<u32>,
     /// Largest direct files in this directory.
@@ -49,6 +51,39 @@ pub struct AccessError {
     pub path: String,
     pub reason: String,
     pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExcludedEntry {
+    pub path: String,
+    pub reason: String, // "cloud_sync" | "self_cache"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApfsVolumeEntry {
+    pub device: String,
+    pub name: String,
+    pub used_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApfsContainerLedger {
+    pub device: String,
+    pub capacity_bytes: u64,
+    pub free_bytes: u64,
+    pub metadata_remainder_bytes: u64,
+    pub volumes: Vec<ApfsVolumeEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhysicalLedger {
+    pub physical_device: String,
+    pub physical_bytes: u64,
+    pub layout_remainder_bytes: u64,
+    pub data_volume_device: Option<String>,
+    pub data_volume_used_bytes: Option<u64>,
+    pub same_data_volume: bool,
+    pub containers: Vec<ApfsContainerLedger>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +115,14 @@ pub struct ScanSnapshot {
     pub root_dev: u64,
     pub fsevent_id: u64,
     pub scanned_at_unix: i64,
+    #[serde(default)]
+    pub full_verified_at_unix: i64,
+    #[serde(default)]
+    pub include_cloud: bool,
+    #[serde(default)]
+    pub summarize_small: bool,
+    #[serde(default)]
+    pub excluded_paths: Vec<ExcludedEntry>,
     pub last_mode: ScanMode,
     pub last_duration_ms: u64,
     pub last_dirty_dirs: usize,
@@ -122,6 +165,8 @@ pub struct TreemapNodeView {
     pub dir_count: u64,
     pub mtime_secs: i64,
     pub complete: bool,
+    #[serde(default)]
+    pub aggregated: bool,
     pub children: Vec<TreemapNodeView>,
 }
 
@@ -152,6 +197,8 @@ pub struct DiskRowItem {
     pub dir_count: u64,
     pub mtime_secs: i64,
     pub complete: bool,
+    #[serde(default)]
+    pub aggregated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,6 +239,14 @@ pub struct ViewPayload {
     pub total_files: u64,
     #[serde(default)]
     pub cancelled: bool,
+    #[serde(default)]
+    pub include_cloud: bool,
+    #[serde(default)]
+    pub summarize_small: bool,
+    #[serde(default)]
+    pub excluded_paths: Vec<ExcludedEntry>,
+    #[serde(default)]
+    pub ledger: Option<PhysicalLedger>,
 }
 
 impl ScanSnapshot {
@@ -337,7 +392,27 @@ impl ScanSnapshot {
         }
     }
 
+    pub fn expand_node(&mut self, node_id: u32) -> bool {
+        if let Some(node) = self.nodes.get_mut(node_id as usize) {
+            if node.alive && node.aggregated {
+                node.aggregated = false;
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn build_view(&self, node_id: u32, max_depth: usize, volume: VolumeSummary) -> ViewPayload {
+        self.build_view_with_ledger(node_id, max_depth, volume, None)
+    }
+
+    pub fn build_view_with_ledger(
+        &self,
+        node_id: u32,
+        max_depth: usize,
+        volume: VolumeSummary,
+        ledger: Option<PhysicalLedger>,
+    ) -> ViewPayload {
         let effective_depth = if max_depth == 0 {
             6
         } else {
@@ -402,6 +477,10 @@ impl ScanSnapshot {
             total_dirs: root_node.total_dir_count + 1,
             total_files: root_node.total_file_count,
             cancelled: self.cancelled,
+            include_cloud: self.include_cloud,
+            summarize_small: self.summarize_small,
+            excluded_paths: self.excluded_paths.clone(),
+            ledger,
         }
     }
 
@@ -422,7 +501,7 @@ impl ScanSnapshot {
             let mut segs = vec![head_node.name.clone()];
             while hops < 5 {
                 let cur_node = &self.nodes[tail_id as usize];
-                if cur_node.total_allocated_bytes == 0 {
+                if cur_node.total_allocated_bytes == 0 || cur_node.aggregated {
                     break;
                 }
                 let largest_child = cur_node
@@ -444,6 +523,9 @@ impl ScanSnapshot {
                     tail_id = next_id;
                     hops += 1;
                     segs.push(self.nodes[tail_id as usize].name.clone());
+                    if self.nodes[tail_id as usize].aggregated {
+                        break;
+                    }
                 } else {
                     break;
                 }
@@ -471,9 +553,14 @@ impl ScanSnapshot {
             .saturating_sub(tail_node.total_dir_count)
             .saturating_sub(hops as u64);
 
+        let suppress_children = depth >= 1 && tail_node.aggregated;
         let mut children_views = Vec::new();
 
-        if depth < max_depth && *node_budget > 0 && head_node.total_allocated_bytes > 0 {
+        if !suppress_children
+            && depth < max_depth
+            && *node_budget > 0
+            && head_node.total_allocated_bytes > 0
+        {
             let max_items = match depth {
                 0 => 48,
                 1 => 24,
@@ -587,6 +674,7 @@ impl ScanSnapshot {
                             dir_count: 0,
                             mtime_secs: f.mtime_secs,
                             complete: true,
+                            aggregated: false,
                             children: Vec::new(),
                         });
                     }
@@ -619,6 +707,7 @@ impl ScanSnapshot {
                     dir_count: other_dirs,
                     mtime_secs: tail_node.mtime_secs,
                     complete: head_node.complete,
+                    aggregated: false,
                     children: Vec::new(),
                 });
             }
@@ -636,6 +725,7 @@ impl ScanSnapshot {
             dir_count: tail_node.total_dir_count,
             mtime_secs: tail_node.mtime_secs,
             complete: head_node.complete,
+            aggregated: suppress_children,
             children: children_views,
         }
     }
@@ -663,6 +753,7 @@ impl ScanSnapshot {
                     dir_count: c.total_dir_count,
                     mtime_secs: c.mtime_secs,
                     complete: c.complete,
+                    aggregated: c.aggregated,
                 });
             }
         }
@@ -684,6 +775,7 @@ impl ScanSnapshot {
                 dir_count: 0,
                 mtime_secs: f.mtime_secs,
                 complete: true,
+                aggregated: false,
             });
         }
         rows.sort_unstable_by(|a, b| b.allocated_bytes.cmp(&a.allocated_bytes));
@@ -740,6 +832,7 @@ impl ScanSnapshot {
                     dir_count: 0,
                     mtime_secs: f.mtime_secs,
                     complete: true,
+                    aggregated: false,
                 }
             })
             .collect()

@@ -1,18 +1,24 @@
 use disk_map_core::{
-    apply_path_removed, default_cache_dir, load_snapshot, measure_volume, move_to_trash,
-    open_full_disk_access_settings, refresh_subtree, reveal_in_finder, run_full_scan,
-    run_incremental_scan, save_snapshot, AccessError, DeepCulprit, ScanOptions, ScanSnapshot,
-    SearchResult, ViewPayload,
+    apply_path_removed, default_cache_dir, load_snapshot, measure_volume_with_ledger,
+    move_to_trash, open_full_disk_access_settings, probe_physical_ledger, refresh_subtree,
+    reveal_in_finder, run_full_scan, run_incremental_scan, save_snapshot, AccessError,
+    DeepCulprit, PhysicalLedger, ScanOptions, ScanSnapshot, SearchResult, ViewPayload,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
+
+const LEDGER_CACHE_TTL: Duration = Duration::from_secs(30);
+
+type LedgerCacheSlot = Arc<Mutex<Option<(String, Option<PhysicalLedger>, Instant)>>>;
 
 struct AppState {
     snapshot: Arc<Mutex<Option<ScanSnapshot>>>,
     cache_dir: PathBuf,
     active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    ledger_cache: LedgerCacheSlot,
 }
 
 struct ActiveCancelGuard {
@@ -46,14 +52,45 @@ impl Drop for ActiveCancelGuard {
     }
 }
 
-fn build_view_from_snapshot(snap: &ScanSnapshot, node_id: u32, max_depth: usize) -> ViewPayload {
+fn build_view_from_snapshot(
+    snap: &ScanSnapshot,
+    node_id: u32,
+    max_depth: usize,
+    ledger_cache: &LedgerCacheSlot,
+    force_refresh_ledger: bool,
+) -> ViewPayload {
+    let ledger = {
+        let mut guard = ledger_cache.lock().unwrap();
+        let reuse = if !force_refresh_ledger {
+            guard.as_ref().and_then(|(cached_root, cached_ledger, ts)| {
+                if cached_root == &snap.root_path && ts.elapsed() < LEDGER_CACHE_TTL {
+                    Some(cached_ledger.clone())
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        match reuse {
+            Some(cached) => cached,
+            None => {
+                let fresh = probe_physical_ledger(Path::new(&snap.root_path));
+                *guard = Some((snap.root_path.clone(), fresh.clone(), Instant::now()));
+                fresh
+            }
+        }
+    };
+
     let root = &snap.nodes[0];
-    let vol = measure_volume(
+    let has_gaps = !snap.errors.is_empty() || !snap.excluded_paths.is_empty();
+    let vol = measure_volume_with_ledger(
         Path::new(&snap.root_path),
         root.total_allocated_bytes,
-        !snap.errors.is_empty(),
+        has_gaps,
+        ledger.as_ref(),
     );
-    snap.build_view(node_id, max_depth, vol)
+    snap.build_view_with_ledger(node_id, max_depth, vol, ledger)
 }
 
 #[tauri::command]
@@ -66,10 +103,13 @@ async fn open_root(
     path: String,
     max_depth: usize,
     force_full: bool,
+    include_cloud: Option<bool>,
+    summarize_small: Option<bool>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
     let snapshot_arc = Arc::clone(&state.snapshot);
+    let ledger_cache = Arc::clone(&state.ledger_cache);
     let cache_dir = state.cache_dir.clone();
     let cancel_guard = ActiveCancelGuard::install(Arc::clone(&state.active_cancel));
 
@@ -79,13 +119,16 @@ async fn open_root(
         let canonical = std::fs::canonicalize(&target).unwrap_or(target);
         let opts = ScanOptions {
             cancel: Some(_cancel_guard.flag()),
+            include_cloud: include_cloud.unwrap_or(false),
+            summarize_small: summarize_small.unwrap_or(true),
             ..ScanOptions::default()
         };
 
         let snap = if !force_full {
             if let Some(mut cached) = load_snapshot(&cache_dir, &canonical) {
                 // Immediately emit the cached snapshot so UI renders in <50ms.
-                let cached_view = build_view_from_snapshot(&cached, 0, max_depth);
+                let cached_view =
+                    build_view_from_snapshot(&cached, 0, max_depth, &ledger_cache, false);
                 let _ = app.emit("disk-map://cached-view", &cached_view);
 
                 let app_prog = app.clone();
@@ -109,7 +152,7 @@ async fn open_root(
         if !snap.cancelled {
             let _ = save_snapshot(&cache_dir, &snap);
         }
-        let view = build_view_from_snapshot(&snap, 0, max_depth);
+        let view = build_view_from_snapshot(&snap, 0, max_depth, &ledger_cache, true);
         *snapshot_arc.lock().unwrap() = Some(snap);
         Ok(view)
     })
@@ -121,10 +164,13 @@ async fn open_root(
 async fn refresh_incremental(
     current_node_id: u32,
     max_depth: usize,
+    include_cloud: Option<bool>,
+    summarize_small: Option<bool>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
     let snapshot_arc = Arc::clone(&state.snapshot);
+    let ledger_cache = Arc::clone(&state.ledger_cache);
     let cache_dir = state.cache_dir.clone();
     let cancel_guard = ActiveCancelGuard::install(Arc::clone(&state.active_cancel));
 
@@ -139,6 +185,8 @@ async fn refresh_incremental(
         let current_path = snap.node_path(current_node_id);
         let opts = ScanOptions {
             cancel: Some(_cancel_guard.flag()),
+            include_cloud: include_cloud.unwrap_or(snap.include_cloud),
+            summarize_small: summarize_small.unwrap_or(snap.summarize_small),
             ..ScanOptions::default()
         };
         let app_prog = app.clone();
@@ -150,7 +198,7 @@ async fn refresh_incremental(
         }
 
         let next_id = snap.find_node_by_path(&current_path).unwrap_or(0);
-        let view = build_view_from_snapshot(&snap, next_id, max_depth);
+        let view = build_view_from_snapshot(&snap, next_id, max_depth, &ledger_cache, true);
         *snapshot_arc.lock().unwrap() = Some(snap);
         Ok(view)
     })
@@ -162,24 +210,34 @@ async fn refresh_incremental(
 async fn refresh_full(
     current_node_id: u32,
     max_depth: usize,
+    include_cloud: Option<bool>,
+    summarize_small: Option<bool>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
     let snapshot_arc = Arc::clone(&state.snapshot);
+    let ledger_cache = Arc::clone(&state.ledger_cache);
     let cache_dir = state.cache_dir.clone();
     let cancel_guard = ActiveCancelGuard::install(Arc::clone(&state.active_cancel));
 
     tauri::async_runtime::spawn_blocking(move || {
         let _cancel_guard = cancel_guard;
-        let (root_path, current_path) = {
+        let (root_path, current_path, prev_include_cloud, prev_summarize_small) = {
             let guard = snapshot_arc.lock().unwrap();
             let snap = guard
                 .as_ref()
                 .ok_or_else(|| "当前没有已加载的扫描结果".to_string())?;
-            (snap.root_path.clone(), snap.node_path(current_node_id))
+            (
+                snap.root_path.clone(),
+                snap.node_path(current_node_id),
+                snap.include_cloud,
+                snap.summarize_small,
+            )
         };
         let opts = ScanOptions {
             cancel: Some(_cancel_guard.flag()),
+            include_cloud: include_cloud.unwrap_or(prev_include_cloud),
+            summarize_small: summarize_small.unwrap_or(prev_summarize_small),
             ..ScanOptions::default()
         };
         let app_prog = app.clone();
@@ -191,7 +249,7 @@ async fn refresh_full(
         }
 
         let next_id = snap.find_node_by_path(&current_path).unwrap_or(0);
-        let view = build_view_from_snapshot(&snap, next_id, max_depth);
+        let view = build_view_from_snapshot(&snap, next_id, max_depth, &ledger_cache, true);
         *snapshot_arc.lock().unwrap() = Some(snap);
         Ok(view)
     })
@@ -207,6 +265,7 @@ async fn refresh_directory(
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
     let snapshot_arc = Arc::clone(&state.snapshot);
+    let ledger_cache = Arc::clone(&state.ledger_cache);
     let cache_dir = state.cache_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -223,7 +282,7 @@ async fn refresh_directory(
         }
 
         let next_id = snap.find_node_by_path(&current_path).unwrap_or(0);
-        let view = build_view_from_snapshot(&snap, next_id, max_depth);
+        let view = build_view_from_snapshot(&snap, next_id, max_depth, &ledger_cache, true);
         *snapshot_arc.lock().unwrap() = Some(snap);
         Ok(view)
     })
@@ -241,7 +300,35 @@ fn get_view(
     let snap = guard
         .as_ref()
         .ok_or_else(|| "尚未扫描任何目录".to_string())?;
-    Ok(build_view_from_snapshot(snap, node_id, max_depth))
+    Ok(build_view_from_snapshot(
+        snap,
+        node_id,
+        max_depth,
+        &state.ledger_cache,
+        false,
+    ))
+}
+
+#[tauri::command]
+fn expand_directory(
+    node_id: u32,
+    max_depth: usize,
+    current_node_id: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<ViewPayload, String> {
+    let mut guard = state.snapshot.lock().unwrap();
+    let snap = guard
+        .as_mut()
+        .ok_or_else(|| "尚未扫描任何目录".to_string())?;
+    snap.expand_node(node_id);
+    let view_id = current_node_id.unwrap_or(node_id);
+    Ok(build_view_from_snapshot(
+        snap,
+        view_id,
+        max_depth,
+        &state.ledger_cache,
+        false,
+    ))
 }
 
 #[tauri::command]
@@ -302,6 +389,7 @@ async fn trash_path(
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
     let snapshot_arc = Arc::clone(&state.snapshot);
+    let ledger_cache = Arc::clone(&state.ledger_cache);
     let cache_dir = state.cache_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -321,7 +409,7 @@ async fn trash_path(
         }
 
         let next_id = snap.find_node_by_path(&current_path).unwrap_or(0);
-        let view = build_view_from_snapshot(&snap, next_id, max_depth);
+        let view = build_view_from_snapshot(&snap, next_id, max_depth, &ledger_cache, true);
         *snapshot_arc.lock().unwrap() = Some(snap);
         Ok(view)
     })
@@ -342,6 +430,7 @@ pub fn run() {
             snapshot: Arc::new(Mutex::new(None)),
             cache_dir: default_cache_dir(),
             active_cancel: Arc::new(Mutex::new(None)),
+            ledger_cache: Arc::new(Mutex::new(None)),
         })
         .invoke_handler(tauri::generate_handler![
             default_root,
@@ -350,6 +439,7 @@ pub fn run() {
             refresh_full,
             refresh_directory,
             get_view,
+            expand_directory,
             get_access_errors,
             get_node_culprits,
             cancel_scan,

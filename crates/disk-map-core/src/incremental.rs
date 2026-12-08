@@ -1,11 +1,14 @@
 use crate::fsevents::{self, DirtyPath};
 use crate::macos_scan::{scan_full, scan_single_dir, unix_now, ScanOptions};
-use crate::model::{AccessError, DirNode, ScanMode, ScanProgress, ScanSnapshot};
+use crate::model::{AccessError, DirNode, ExcludedEntry, ScanMode, ScanProgress, ScanSnapshot};
+use crate::policy::{build_exclusions, exclusion_reason, should_aggregate_dir};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
+
+pub const MAX_FULL_AGE_SECS: i64 = 7 * 86_400;
 
 /// Perform a full scan and capture the FSEvents baseline ID right before scanning.
 pub fn run_full_scan<F>(
@@ -34,6 +37,17 @@ where
     let root = PathBuf::from(&snapshot.root_path);
     if !root.is_dir() {
         return Err(format!("根目录已不存在: {}", root.display()));
+    }
+
+    let stale = unix_now().saturating_sub(snapshot.full_verified_at_unix) > MAX_FULL_AGE_SECS;
+    if snapshot.include_cloud != options.include_cloud
+        || snapshot.summarize_small != options.summarize_small
+        || stale
+        || snapshot.cancelled
+    {
+        let fresh = run_full_scan(&root, options, progress_cb)?;
+        *snapshot = fresh;
+        return Ok(());
     }
 
     let delta = fsevents::collect_dirty_paths(&root, snapshot.fsevent_id, 4000);
@@ -218,6 +232,7 @@ fn refresh_node_shallow(
 ) {
     let dir_path = PathBuf::from(snapshot.node_path(node_id));
     let root_dev = snapshot.root_dev;
+    let exclusions = build_exclusions(snapshot.include_cloud, Path::new(&snapshot.root_path));
     let direct = scan_single_dir(&dir_path, root_dev, bulk_buf, hardlinks, None);
 
     // Map existing alive child dirs by name -> (child_id, ino).
@@ -234,6 +249,13 @@ fn refresh_node_shallow(
     let mut to_scan_recursively: Vec<u32> = Vec::new();
 
     for sub in direct.subdirs {
+        if let Some(reason) = exclusion_reason(&sub.path, &exclusions) {
+            record_excluded(&mut snapshot.excluded_paths, &sub.path, reason);
+            if let Some((old_cid, _)) = existing.remove(&sub.name) {
+                snapshot.mark_subtree_dead(old_cid);
+            }
+            continue;
+        }
         if let Some((cid, old_ino)) = existing.remove(&sub.name) {
             if old_ino == sub.ino {
                 if let Some(c) = snapshot.nodes.get_mut(cid as usize) {
@@ -261,6 +283,7 @@ fn refresh_node_shallow(
             mtime_secs: sub.mtime_secs,
             complete: true,
             alive: true,
+            aggregated: false,
             children: Vec::new(),
             top_files: Vec::new(),
         });
@@ -283,11 +306,15 @@ fn refresh_node_shallow(
     push_errors(&mut snapshot.errors, direct.errors);
 
     {
+        let summarize_small = snapshot.summarize_small;
         let node = &mut snapshot.nodes[node_id as usize];
         node.self_allocated_bytes = direct.self_allocated_bytes;
         node.direct_file_count = direct.direct_file_count;
         node.top_files = direct.top_files;
         node.complete = direct.complete;
+        node.aggregated = node_id != 0
+            && summarize_small
+            && should_aggregate_dir(&node.name, direct.direct_file_count, direct.small_file_count);
         node.mtime_secs = mtime;
         node.children = new_children;
     }
@@ -315,6 +342,8 @@ fn refresh_node_recursive(
     snapshot.errors.retain(|e| !is_within_root(&e.path, &root_prefix));
 
     let root_dev = snapshot.root_dev;
+    let exclusions = build_exclusions(snapshot.include_cloud, Path::new(&snapshot.root_path));
+    let summarize_small = snapshot.summarize_small;
     let mut visited = FxHashSet::<(u64, u64)>::default();
     visited.insert((
         snapshot.nodes[node_id as usize].dev,
@@ -338,6 +367,10 @@ fn refresh_node_recursive(
 
         let mut child_ids = Vec::with_capacity(direct.subdirs.len());
         for sub in direct.subdirs {
+            if let Some(reason) = exclusion_reason(&sub.path, &exclusions) {
+                record_excluded(&mut snapshot.excluded_paths, &sub.path, reason);
+                continue;
+            }
             let cid = snapshot.nodes.len() as u32;
             snapshot.nodes.push(DirNode {
                 id: cid,
@@ -353,6 +386,7 @@ fn refresh_node_recursive(
                 mtime_secs: sub.mtime_secs,
                 complete: true,
                 alive: true,
+                aggregated: false,
                 children: Vec::new(),
                 top_files: Vec::new(),
             });
@@ -368,6 +402,9 @@ fn refresh_node_recursive(
         cur.direct_file_count = direct.direct_file_count;
         cur.top_files = direct.top_files;
         cur.complete = direct.complete;
+        cur.aggregated = cur_id != 0
+            && summarize_small
+            && should_aggregate_dir(&cur.name, direct.direct_file_count, direct.small_file_count);
         cur.mtime_secs = mtime;
         cur.children = child_ids;
     }
@@ -429,5 +466,15 @@ fn push_errors(target: &mut Vec<AccessError>, incoming: Vec<AccessError>) {
             break;
         }
         target.push(err);
+    }
+}
+
+fn record_excluded(target: &mut Vec<ExcludedEntry>, path: &Path, reason: &str) {
+    let path_str = path.display().to_string();
+    if !target.iter().any(|e| e.path == path_str) {
+        target.push(ExcludedEntry {
+            path: path_str,
+            reason: reason.to_string(),
+        });
     }
 }

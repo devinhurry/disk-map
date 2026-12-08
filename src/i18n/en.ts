@@ -5,6 +5,7 @@ export const en = {
     subtree_refresh: "Subtree refresh",
   },
   summary: {
+    suffix: "Summary",
     git: ".git · Summary",
     otherItems: "Other items",
     looseFiles: "Loose files",
@@ -32,6 +33,8 @@ export const en = {
       scanHome: "Scan Home (~)",
       scanDataVolume: "Scan Data volume (/System/Volumes/Data)",
       openFda: "Full Disk Access settings",
+      summarizeSmall: "Group small-file folders",
+      includeCloud: "Include Desktop & Cloud",
       theme: "Theme",
       themeGroup: "Switch theme",
       themeAuto: "Auto",
@@ -102,6 +105,8 @@ export const en = {
     refreshed: "Refreshed",
     partialStats: "Partial (restricted items)",
     moveToTrash: "Move to Trash...",
+    expandContents: "Expand contents",
+    expandingContents: "Expanding...",
     details: "Details",
     kindLabel: "Kind",
     kind: {
@@ -119,6 +124,17 @@ export const en = {
     viewSwitchAria: "Detail view switcher",
     directItems: (count: string) => `Direct items (${count})`,
     largestFiles: (count: string) => `Largest files (${count})`,
+    apfsLedger: "APFS Ledger",
+    ledger: {
+      unavailable: "Physical disk and APFS ledger information is unavailable for this location.",
+      diskImagesNote: "Physical APFS containers on this drive. Mounted disk images are excluded.",
+      containerLabel: (device: string) => `APFS Container · ${device}`,
+      metadataAndOverhead: "Metadata & overhead",
+      freeSpace: "Free",
+      partitionRemainder: "Partition layout remainder",
+      mappedInSpaceMap: "Mapped in Space Map",
+      unlocatedOnDataVolume: "Unlocated on Data volume",
+    },
     columns: {
       nameAndPath: "Name & Path",
       size: "Size",
@@ -134,16 +150,36 @@ export const en = {
   errors: {
     bannerTitle: (count: string, raw: number) =>
       `${count} inaccessible ${raw === 1 ? "path" : "paths"}`,
+    bannerTitleCombined: (errCount: string, errRaw: number, excludedCount: string) =>
+      `${errCount} inaccessible ${errRaw === 1 ? "path" : "paths"} · ${excludedCount} skipped by default`,
+    bannerTitleExcludedOnly: (count: string, raw: number) =>
+      `${count} ${raw === 1 ? "path" : "paths"} skipped by default`,
     bannerDesc:
       "macOS blocks Mail, Messages containers, and some system folders by default. Grant Full Disk Access to Disk Map and rescan to account for unlocated space.",
+    bannerDescExcludedOnly:
+      "Desktop, Documents, and cloud-synced folders are skipped by default to avoid triggering on-demand downloads. Enable them below to include their space.",
     openSettings: "Open System Settings",
     rescanAfterGranting: "Rescan after granting",
-    searchPlaceholder: "Filter inaccessible paths...",
+    includeCloudButton: "Include Desktop & Cloud",
+    searchPlaceholder: "Filter inaccessible and skipped paths...",
     shownCount: (shown: string, total: string) => `Showing ${shown} of ${total}`,
     columns: {
       path: "Path",
+      status: "Status",
       reason: "Reason",
       detail: "System Detail",
+    },
+    status: {
+      inaccessible: "Inaccessible",
+      excluded: "Skipped (default)",
+    },
+    excludedReasons: {
+      cloud_sync: "Desktop & Cloud sync",
+      self_cache: "Disk Map cache",
+    },
+    excludedDetails: {
+      cloud_sync: "Skipped by default to avoid triggering iCloud or cloud-drive downloads",
+      self_cache: "Excluded to avoid counting Disk Map's own cache",
     },
     reasons: {
       permission_denied: "Permission denied",
