@@ -88,6 +88,8 @@ pub struct ScanSnapshot {
     pub skipped_other_volumes: u64,
     pub skipped_symlinks: u64,
     pub hardlink_dedup_count: u64,
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +155,18 @@ pub struct DiskRowItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub key: String,
+    pub node_id: Option<u32>,
+    pub parent_node_id: u32,
+    pub name: String,
+    pub path: String,
+    pub kind: TreeItemKind,
+    pub allocated_bytes: u64,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ViewPayload {
     pub root_path: String,
     pub current_node_id: u32,
@@ -176,6 +190,8 @@ pub struct ViewPayload {
     pub scanned_at_unix: i64,
     pub total_dirs: u64,
     pub total_files: u64,
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 impl ScanSnapshot {
@@ -385,6 +401,7 @@ impl ScanSnapshot {
             scanned_at_unix: self.scanned_at_unix,
             total_dirs: root_node.total_dir_count + 1,
             total_files: root_node.total_file_count,
+            cancelled: self.cancelled,
         }
     }
 
@@ -895,6 +912,78 @@ impl ScanSnapshot {
         }
 
         selected
+    }
+
+    pub fn search_nodes(&self, query: &str, limit: usize) -> Vec<SearchResult> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let tokens: Vec<String> = trimmed
+            .split_whitespace()
+            .map(|t| t.to_lowercase())
+            .collect();
+        if tokens.is_empty() {
+            return Vec::new();
+        }
+
+        let max_results = limit.clamp(1, 200);
+        let mut results: Vec<SearchResult> = Vec::new();
+
+        for (idx, node) in self.nodes.iter().enumerate() {
+            if !node.alive {
+                continue;
+            }
+            let id = idx as u32;
+            let dir_path = self.node_path(id);
+            let dir_path_lower = dir_path.to_lowercase();
+
+            if tokens.iter().all(|tok| dir_path_lower.contains(tok.as_str())) {
+                results.push(SearchResult {
+                    key: format!("dir:{}", id),
+                    node_id: Some(id),
+                    parent_node_id: node.parent.unwrap_or(0),
+                    name: node.name.clone(),
+                    path: dir_path.clone(),
+                    kind: TreeItemKind::Directory,
+                    allocated_bytes: node.total_allocated_bytes,
+                    complete: node.complete,
+                });
+            }
+
+            for f in &node.top_files {
+                let file_path_lower = if dir_path_lower == "/" {
+                    format!("/{}", f.name.to_lowercase())
+                } else {
+                    format!("{}/{}", dir_path_lower, f.name.to_lowercase())
+                };
+                if tokens.iter().all(|tok| file_path_lower.contains(tok.as_str())) {
+                    let file_path = if dir_path == "/" {
+                        format!("/{}", f.name)
+                    } else {
+                        format!("{}/{}", dir_path, f.name)
+                    };
+                    results.push(SearchResult {
+                        key: format!("file:{}:{}", id, f.name),
+                        node_id: None,
+                        parent_node_id: id,
+                        name: f.name.clone(),
+                        path: file_path,
+                        kind: TreeItemKind::File,
+                        allocated_bytes: f.allocated_bytes,
+                        complete: true,
+                    });
+                }
+            }
+        }
+
+        results.sort_unstable_by(|a, b| {
+            b.allocated_bytes
+                .cmp(&a.allocated_bytes)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        results.truncate(max_results);
+        results
     }
 }
 

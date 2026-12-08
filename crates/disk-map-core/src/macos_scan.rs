@@ -679,6 +679,11 @@ where
                         if pending.load(Ordering::Acquire) == 0 {
                             break;
                         }
+                        if let Some(ref c) = cancel {
+                            if c.load(Ordering::Relaxed) {
+                                break;
+                            }
+                        }
                         std::thread::yield_now();
                         continue;
                     };
@@ -737,7 +742,7 @@ where
                                 total_file_count: 0,
                                 total_dir_count: 0,
                                 mtime_secs: sub.mtime_secs,
-                                complete: true,
+                                complete: false,
                                 alive: true,
                                 children: Vec::new(),
                                 top_files: Vec::new(),
@@ -754,6 +759,13 @@ where
                             cur.top_files = direct.top_files;
                             cur.complete = direct.complete;
                             cur.children = child_ids;
+                        }
+                    }
+
+                    if let Some(ref c) = cancel {
+                        if c.load(Ordering::Relaxed) {
+                            pending.fetch_sub(1, Ordering::AcqRel);
+                            break;
                         }
                     }
 
@@ -792,7 +804,13 @@ where
         }
     });
 
-    let nodes = Arc::try_unwrap(nodes)
+    let was_cancelled = options
+        .cancel
+        .as_ref()
+        .map(|c| c.load(Ordering::Relaxed))
+        .unwrap_or(false);
+
+    let mut nodes = Arc::try_unwrap(nodes)
         .map_err(|_| "internal lock error".to_string())?
         .into_inner()
         .unwrap();
@@ -800,6 +818,12 @@ where
         .map_err(|_| "internal lock error".to_string())?
         .into_inner()
         .unwrap();
+
+    if was_cancelled {
+        if let Some(root) = nodes.get_mut(0) {
+            root.complete = false;
+        }
+    }
 
     let mut snapshot = ScanSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
@@ -815,6 +839,7 @@ where
         skipped_other_volumes: skipped_other_volumes.load(Ordering::Relaxed),
         skipped_symlinks: skipped_symlinks.load(Ordering::Relaxed),
         hardlink_dedup_count: hardlink_dedup.load(Ordering::Relaxed),
+        cancelled: was_cancelled,
     };
     snapshot.recompute_all_totals();
     snapshot.last_duration_ms = started.elapsed().as_millis() as u64;

@@ -2,15 +2,48 @@ use disk_map_core::{
     apply_path_removed, default_cache_dir, load_snapshot, measure_volume, move_to_trash,
     open_full_disk_access_settings, refresh_subtree, reveal_in_finder, run_full_scan,
     run_incremental_scan, save_snapshot, AccessError, DeepCulprit, ScanOptions, ScanSnapshot,
-    ViewPayload,
+    SearchResult, ViewPayload,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
 struct AppState {
     snapshot: Arc<Mutex<Option<ScanSnapshot>>>,
     cache_dir: PathBuf,
+    active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+}
+
+struct ActiveCancelGuard {
+    slot: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    flag: Arc<AtomicBool>,
+}
+
+impl ActiveCancelGuard {
+    fn install(slot: Arc<Mutex<Option<Arc<AtomicBool>>>>) -> Self {
+        let flag = Arc::new(AtomicBool::new(false));
+        *slot.lock().unwrap() = Some(Arc::clone(&flag));
+        Self { slot, flag }
+    }
+
+    fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.flag)
+    }
+}
+
+impl Drop for ActiveCancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            if guard
+                .as_ref()
+                .map(|existing| Arc::ptr_eq(existing, &self.flag))
+                .unwrap_or(false)
+            {
+                *guard = None;
+            }
+        }
+    }
 }
 
 fn build_view_from_snapshot(snap: &ScanSnapshot, node_id: u32, max_depth: usize) -> ViewPayload {
@@ -38,11 +71,16 @@ async fn open_root(
 ) -> Result<ViewPayload, String> {
     let snapshot_arc = Arc::clone(&state.snapshot);
     let cache_dir = state.cache_dir.clone();
+    let cancel_guard = ActiveCancelGuard::install(Arc::clone(&state.active_cancel));
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _cancel_guard = cancel_guard;
         let target = PathBuf::from(&path);
         let canonical = std::fs::canonicalize(&target).unwrap_or(target);
-        let opts = ScanOptions::default();
+        let opts = ScanOptions {
+            cancel: Some(_cancel_guard.flag()),
+            ..ScanOptions::default()
+        };
 
         let snap = if !force_full {
             if let Some(mut cached) = load_snapshot(&cache_dir, &canonical) {
@@ -68,7 +106,9 @@ async fn open_root(
             })?
         };
 
-        let _ = save_snapshot(&cache_dir, &snap);
+        if !snap.cancelled {
+            let _ = save_snapshot(&cache_dir, &snap);
+        }
         let view = build_view_from_snapshot(&snap, 0, max_depth);
         *snapshot_arc.lock().unwrap() = Some(snap);
         Ok(view)
@@ -86,8 +126,10 @@ async fn refresh_incremental(
 ) -> Result<ViewPayload, String> {
     let snapshot_arc = Arc::clone(&state.snapshot);
     let cache_dir = state.cache_dir.clone();
+    let cancel_guard = ActiveCancelGuard::install(Arc::clone(&state.active_cancel));
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _cancel_guard = cancel_guard;
         let mut snap = {
             let guard = snapshot_arc.lock().unwrap();
             guard
@@ -95,12 +137,17 @@ async fn refresh_incremental(
                 .ok_or_else(|| "当前没有已加载的扫描结果".to_string())?
         };
         let current_path = snap.node_path(current_node_id);
-        let opts = ScanOptions::default();
+        let opts = ScanOptions {
+            cancel: Some(_cancel_guard.flag()),
+            ..ScanOptions::default()
+        };
         let app_prog = app.clone();
         run_incremental_scan(&mut snap, &opts, move |p| {
             let _ = app_prog.emit("disk-map://scan-progress", &p);
         })?;
-        let _ = save_snapshot(&cache_dir, &snap);
+        if !snap.cancelled {
+            let _ = save_snapshot(&cache_dir, &snap);
+        }
 
         let next_id = snap.find_node_by_path(&current_path).unwrap_or(0);
         let view = build_view_from_snapshot(&snap, next_id, max_depth);
@@ -120,8 +167,10 @@ async fn refresh_full(
 ) -> Result<ViewPayload, String> {
     let snapshot_arc = Arc::clone(&state.snapshot);
     let cache_dir = state.cache_dir.clone();
+    let cancel_guard = ActiveCancelGuard::install(Arc::clone(&state.active_cancel));
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _cancel_guard = cancel_guard;
         let (root_path, current_path) = {
             let guard = snapshot_arc.lock().unwrap();
             let snap = guard
@@ -129,12 +178,17 @@ async fn refresh_full(
                 .ok_or_else(|| "当前没有已加载的扫描结果".to_string())?;
             (snap.root_path.clone(), snap.node_path(current_node_id))
         };
-        let opts = ScanOptions::default();
+        let opts = ScanOptions {
+            cancel: Some(_cancel_guard.flag()),
+            ..ScanOptions::default()
+        };
         let app_prog = app.clone();
         let snap = run_full_scan(Path::new(&root_path), &opts, move |p| {
             let _ = app_prog.emit("disk-map://scan-progress", &p);
         })?;
-        let _ = save_snapshot(&cache_dir, &snap);
+        if !snap.cancelled {
+            let _ = save_snapshot(&cache_dir, &snap);
+        }
 
         let next_id = snap.find_node_by_path(&current_path).unwrap_or(0);
         let view = build_view_from_snapshot(&snap, next_id, max_depth);
@@ -164,7 +218,9 @@ async fn refresh_directory(
         };
         let current_path = snap.node_path(current_node_id);
         refresh_subtree(&mut snap, Path::new(&path))?;
-        let _ = save_snapshot(&cache_dir, &snap);
+        if !snap.cancelled {
+            let _ = save_snapshot(&cache_dir, &snap);
+        }
 
         let next_id = snap.find_node_by_path(&current_path).unwrap_or(0);
         let view = build_view_from_snapshot(&snap, next_id, max_depth);
@@ -210,6 +266,30 @@ fn get_node_culprits(
 }
 
 #[tauri::command]
+fn cancel_scan(state: State<'_, AppState>) -> bool {
+    let guard = state.active_cancel.lock().unwrap();
+    if let Some(ref flag) = *guard {
+        flag.store(true, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
+
+#[tauri::command]
+fn search_nodes(
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<SearchResult>, String> {
+    let guard = state.snapshot.lock().unwrap();
+    let snap = guard
+        .as_ref()
+        .ok_or_else(|| "尚未扫描任何目录".to_string())?;
+    Ok(snap.search_nodes(&query, limit.unwrap_or(50)))
+}
+
+#[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
     reveal_in_finder(Path::new(&path))
 }
@@ -236,7 +316,9 @@ async fn trash_path(
         };
         let current_path = snap.node_path(current_node_id);
         apply_path_removed(&mut snap, &target);
-        let _ = save_snapshot(&cache_dir, &snap);
+        if !snap.cancelled {
+            let _ = save_snapshot(&cache_dir, &snap);
+        }
 
         let next_id = snap.find_node_by_path(&current_path).unwrap_or(0);
         let view = build_view_from_snapshot(&snap, next_id, max_depth);
@@ -259,6 +341,7 @@ pub fn run() {
         .manage(AppState {
             snapshot: Arc::new(Mutex::new(None)),
             cache_dir: default_cache_dir(),
+            active_cancel: Arc::new(Mutex::new(None)),
         })
         .invoke_handler(tauri::generate_handler![
             default_root,
@@ -269,6 +352,8 @@ pub fn run() {
             get_view,
             get_access_errors,
             get_node_culprits,
+            cancel_scan,
+            search_nodes,
             reveal_path,
             trash_path,
             open_fda_settings

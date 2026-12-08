@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  cancelScan,
   getAccessErrors,
   getDefaultRoot,
   getNodeCulprits,
@@ -11,6 +12,7 @@ import {
   refreshFull,
   refreshIncremental,
   revealPath,
+  searchNodes,
   subscribeScanEvents,
   trashPath,
 } from "./api";
@@ -22,11 +24,13 @@ import { TrashConfirmModal } from "./components/TrashConfirmModal";
 import { TreemapCanvas } from "./components/TreemapCanvas";
 import { VolumeSummary } from "./components/VolumeSummary";
 import { localizeNodeName, useI18n } from "./i18n";
+import { useTheme } from "./theme";
 import type {
   AccessError,
   DeepCulprit,
   DiskRowItem,
   ScanProgress,
+  SearchResult,
   TreemapNodeView,
   ViewPayload,
 } from "./types";
@@ -51,6 +55,7 @@ function findNodeByKey(node: TreemapNodeView, key: string): TreemapNodeView | nu
 
 export function App() {
   const { locale, messages } = useI18n();
+  const { themePreference, setThemePreference, resolvedTheme } = useTheme();
   const [view, setView] = useState<ViewPayload | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("map");
   const [maxDepth, setMaxDepth] = useState<number>(0);
@@ -61,8 +66,15 @@ export function App() {
   } | null>(null);
   const [crumbMenuOpen, setCrumbMenuOpen] = useState<boolean>(false);
   const crumbMenuRef = useRef<HTMLSpanElement>(null);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [searchLoading, setSearchLoading] = useState<boolean>(false);
+  const searchSeqRef = useRef<number>(0);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
   const [errors, setErrors] = useState<AccessError[]>([]);
   const [scanning, setScanning] = useState<boolean>(true);
+  const [stopping, setStopping] = useState<boolean>(false);
   const [refreshingDir, setRefreshingDir] = useState<boolean>(false);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
@@ -92,7 +104,11 @@ export function App() {
   const loadRoot = useCallback(
     async (path: string, depth: number, forceFull: boolean) => {
       setScanning(true);
+      setStopping(false);
       setProgress(null);
+      setSearchQuery("");
+      setSearchResults([]);
+      setSearchOpen(false);
       try {
         const next = await openRoot(path, depth, forceFull);
         setView(next);
@@ -106,6 +122,7 @@ export function App() {
         showError(err);
       } finally {
         setScanning(false);
+        setStopping(false);
         setProgress(null);
       }
     },
@@ -144,11 +161,62 @@ export function App() {
     return () => document.removeEventListener("mousedown", onMouseDown);
   }, [crumbMenuOpen]);
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      searchSeqRef.current += 1;
+      setSearchResults([]);
+      setSearchLoading(false);
+      setSearchOpen(false);
+      return;
+    }
+
+    const seq = ++searchSeqRef.current;
+    setSearchLoading(true);
+    setSearchOpen(true);
+
+    const timer = window.setTimeout(() => {
+      searchNodes(trimmed, 30)
+        .then((items) => {
+          if (searchSeqRef.current === seq) {
+            setSearchResults(items);
+            setSearchLoading(false);
+          }
+        })
+        .catch(() => {
+          if (searchSeqRef.current === seq) {
+            setSearchResults([]);
+            setSearchLoading(false);
+          }
+        });
+    }, 160);
+
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [searchOpen]);
+
   // Keyboard navigation: Escape closes open menus/modals first; Escape / Backspace goes up one directory.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (pendingTrash) {
         if (e.key === "Escape") setPendingTrash(null);
+        return;
+      }
+      if (searchOpen) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setSearchOpen(false);
+        }
         return;
       }
       if (crumbMenuOpen) {
@@ -213,9 +281,56 @@ export function App() {
     }
   }
 
+  async function handleSelectSearchResult(item: SearchResult) {
+    setSearchOpen(false);
+    setCrumbMenuOpen(false);
+    if (item.kind === "directory" && item.node_id !== null) {
+      await handleNavigateNode(item.node_id);
+      return;
+    }
+    try {
+      const next = await getView(item.parent_node_id, maxDepth);
+      setView(next);
+      const foundInTree = findNodeByKey(next.tree, item.key);
+      if (foundInTree) {
+        setSelectedNode(foundInTree);
+      } else {
+        const row = next.direct_rows.find((r) => r.key === item.key);
+        setSelectedNode({
+          key: item.key,
+          node_id: item.node_id,
+          name: item.name,
+          path: item.path,
+          kind: item.kind,
+          allocated_bytes: item.allocated_bytes,
+          file_count: row?.file_count ?? (item.kind === "file" ? 1 : 0),
+          dir_count: row?.dir_count ?? 0,
+          mtime_secs: row?.mtime_secs ?? 0,
+          complete: item.complete,
+          children: [],
+        });
+      }
+      setActiveTab("map");
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleCancelScan() {
+    if (!scanning || stopping) return;
+    setStopping(true);
+    try {
+      await cancelScan();
+    } catch (err) {
+      setStopping(false);
+      showError(err);
+    }
+  }
+
   async function handleRefreshIncremental() {
     if (!view || scanning) return;
     setScanning(true);
+    setStopping(false);
     setProgress(null);
     try {
       const next = await refreshIncremental(view.current_node_id, maxDepth);
@@ -230,6 +345,7 @@ export function App() {
       showError(err);
     } finally {
       setScanning(false);
+      setStopping(false);
       setProgress(null);
     }
   }
@@ -237,6 +353,7 @@ export function App() {
   async function handleRefreshFull() {
     if (!view || scanning) return;
     setScanning(true);
+    setStopping(false);
     setProgress(null);
     try {
       const next = await refreshFull(view.current_node_id, maxDepth);
@@ -251,6 +368,7 @@ export function App() {
       showError(err);
     } finally {
       setScanning(false);
+      setStopping(false);
       setProgress(null);
     }
   }
@@ -354,17 +472,27 @@ export function App() {
     return fetchedCulprits?.nodeId === activeSelected.node_id ? fetchedCulprits.items : [];
   }, [activeSelected, fetchedCulprits, view]);
 
+  const rootPrefix = useMemo(() => {
+    if (!view) return "";
+    return view.root_path.endsWith("/") ? view.root_path : `${view.root_path}/`;
+  }, [view]);
+
   return (
     <div className="app-shell">
       <TopHeader
         rootName={rootTitle}
         rootPath={view?.root_path ?? messages.header.loadingRootPath}
         scanning={scanning}
+        stopping={stopping}
+        cancelled={Boolean(view?.cancelled)}
         progress={progress}
         lastMode={view?.last_mode ?? "full"}
         lastDurationMs={view?.last_duration_ms ?? 0}
         lastDirtyDirs={view?.last_dirty_dirs ?? 0}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
         onRefreshIncremental={handleRefreshIncremental}
+        onCancelScan={handleCancelScan}
         onRefreshFull={handleRefreshFull}
         onPickFolder={handlePickFolder}
         onScanHome={async () => {
@@ -390,7 +518,7 @@ export function App() {
 
       {view ? (
         <>
-          <VolumeSummary volume={view.volume} />
+          <VolumeSummary volume={view.volume} onOpenUnlocated={handleOpenErrorsTab} />
 
           <nav className="tab-bar" aria-label={messages.tabs.ariaLabel}>
             <button
@@ -530,6 +658,123 @@ export function App() {
                     </div>
                   </div>
 
+                  <div className="search-wrap" ref={searchWrapRef}>
+                    <svg
+                      className="search-wrap-icon"
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <circle cx="11" cy="11" r="8" />
+                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                    <input
+                      id="global-search"
+                      type="search"
+                      className="global-search-input"
+                      placeholder={messages.toolbar.searchPlaceholder}
+                      aria-label={messages.toolbar.searchAria}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onFocus={() => {
+                        if (searchQuery.trim().length > 0) {
+                          setSearchOpen(true);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setSearchOpen(false);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                    />
+
+                    {searchOpen && (
+                      <div
+                        className="search-dropdown"
+                        role="listbox"
+                        aria-label={messages.toolbar.searchResultsAria}
+                      >
+                        {searchLoading ? (
+                          <div className="search-dropdown-empty">
+                            {messages.toolbar.searchLoading}
+                          </div>
+                        ) : searchResults.length === 0 ? (
+                          <div className="search-dropdown-empty">
+                            {messages.toolbar.searchEmpty}
+                          </div>
+                        ) : (
+                          searchResults.map((item) => {
+                            const displayName = localizeNodeName(
+                              { kind: item.kind, name: item.name, dir_count: 0 },
+                              messages,
+                            );
+                            const relPath =
+                              rootPrefix && item.path.startsWith(rootPrefix)
+                                ? item.path.slice(rootPrefix.length)
+                                : item.path;
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                role="option"
+                                className="search-result-item"
+                                title={item.path}
+                                onClick={() => handleSelectSearchResult(item)}
+                              >
+                                <span className="search-result-kind" aria-hidden="true">
+                                  {item.kind === "directory" ? (
+                                    <svg
+                                      width="14"
+                                      height="14"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.9"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    >
+                                      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+                                    </svg>
+                                  ) : (
+                                    <svg
+                                      width="14"
+                                      height="14"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.9"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    >
+                                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                      <polyline points="14 2 14 8 20 8" />
+                                    </svg>
+                                  )}
+                                </span>
+                                <span className="search-result-text">
+                                  <span className="search-result-name">{displayName}</span>
+                                  <span className="search-result-path">{relPath}</span>
+                                </span>
+                                <span className="search-result-size">
+                                  {formatBytes(item.allocated_bytes)}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="map-controls">
                     <span className="current-dir-stat">
                       {messages.toolbar.currentFolder}{" "}
@@ -553,10 +798,32 @@ export function App() {
                   </div>
                 </div>
 
+                {scanning && (
+                  <div className="scan-progress-bar" role="status" aria-live="polite">
+                    <span className="scan-progress-dot" aria-hidden="true" />
+                    <span className="scan-progress-count">
+                      {stopping
+                        ? messages.header.stopping
+                        : progress
+                          ? messages.toolbar.scanProgressDirs(
+                              formatCount(progress.scanned_dirs, locale),
+                            )
+                          : messages.header.scanning}
+                    </span>
+                    {progress?.current_path && (
+                      <span className="scan-progress-path" title={progress.current_path}>
+                        {progress.current_path}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <TreemapCanvas
                   root={view.tree}
                   maxDepth={maxDepth}
                   selectedKey={activeSelected?.key ?? null}
+                  resolvedTheme={resolvedTheme}
+                  scanning={scanning}
                   onSelect={(node) => setSelectedNode(node)}
                   onDrillDown={(node) => {
                     if (node.node_id !== null) {

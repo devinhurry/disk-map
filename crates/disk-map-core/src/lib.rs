@@ -13,7 +13,8 @@ pub use incremental::{apply_path_removed, refresh_subtree, run_full_scan, run_in
 pub use macos_scan::ScanOptions;
 pub use model::{
     AccessError, BreadcrumbItem, DeepCulprit, DirNode, DiskRowItem, FileEntry, ScanMode,
-    ScanProgress, ScanSnapshot, TreeItemKind, TreemapNodeView, ViewPayload, VolumeSummary,
+    ScanProgress, ScanSnapshot, SearchResult, TreeItemKind, TreemapNodeView, ViewPayload,
+    VolumeSummary,
 };
 pub use snapshot::{default_cache_dir, load_snapshot, save_snapshot, snapshot_file_for_root};
 pub use volume::measure_volume;
@@ -306,5 +307,98 @@ mod tests {
         let lib_culprits = snap.collect_deep_culprits(library_id, 6);
         assert_eq!(lib_culprits[0].name, "DerivedData");
         assert_eq!(lib_culprits[0].relative_path, "Developer/Xcode/DerivedData");
+    }
+
+    #[test]
+    fn search_nodes_matches_dirs_and_files_multi_token_sorted_and_skips_dead() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        fs::create_dir_all(root.join("Library/Caches/Xcode")).unwrap();
+        fs::create_dir_all(root.join("Projects/xcode-demo")).unwrap();
+        fs::create_dir_all(root.join("Obsolete/XcodeDead")).unwrap();
+
+        write_bytes(&root.join("Library/Caches/Xcode/index.bin"), 256 * 1024);
+        write_bytes(&root.join("Projects/xcode-demo/archive.bin"), 64 * 1024);
+        write_bytes(&root.join("Obsolete/XcodeDead/ghost.bin"), 512 * 1024);
+
+        let mut snap = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
+        let snap_root = std::path::Path::new(&snap.root_path);
+        let cache_xcode_id = snap
+            .find_node_by_path(&snap_root.join("Library/Caches/Xcode").to_string_lossy())
+            .unwrap();
+        let caches_id = snap
+            .find_node_by_path(&snap_root.join("Library/Caches").to_string_lossy())
+            .unwrap();
+        let dead_id = snap
+            .find_node_by_path(&snap_root.join("Obsolete/XcodeDead").to_string_lossy())
+            .unwrap();
+
+        // Mark one matching subtree dead; neither the dir nor its file should appear in search.
+        snap.mark_subtree_dead(dead_id);
+
+        // Empty/whitespace query returns empty.
+        assert!(snap.search_nodes("   ", 50).is_empty());
+
+        // Single token case-insensitive search matches both dirs and files, sorted by allocated_bytes desc.
+        let hits = snap.search_nodes("xcode", 50);
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|h| !h.path.contains("XcodeDead")));
+        assert!(hits
+            .windows(2)
+            .all(|w| w[0].allocated_bytes >= w[1].allocated_bytes));
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.kind, TreeItemKind::Directory) && h.node_id == Some(cache_xcode_id)));
+        assert!(hits.iter().any(|h| {
+            matches!(h.kind, TreeItemKind::File)
+                && h.node_id.is_none()
+                && h.parent_node_id == cache_xcode_id
+                && h.key == format!("file:{}:index.bin", cache_xcode_id)
+        }));
+
+        // Multi-token path substring matching narrows to Library/Caches/Xcode and its file.
+        let multi = snap.search_nodes("caches index", 50);
+        assert_eq!(multi.len(), 1);
+        assert!(matches!(multi[0].kind, TreeItemKind::File));
+        assert_eq!(multi[0].name, "index.bin");
+        assert_eq!(multi[0].node_id, None);
+        assert_eq!(multi[0].parent_node_id, cache_xcode_id);
+        assert_eq!(multi[0].key, format!("file:{}:index.bin", cache_xcode_id));
+
+        // Verify directory metadata fields on a directory hit.
+        let dir_hits = snap.search_nodes("library xcode", 50);
+        let dir_hit = dir_hits
+            .iter()
+            .find(|h| matches!(h.kind, TreeItemKind::Directory))
+            .expect("expected directory hit");
+        assert_eq!(dir_hit.node_id, Some(cache_xcode_id));
+        assert_eq!(dir_hit.parent_node_id, caches_id);
+        assert_eq!(dir_hit.key, format!("dir:{}", cache_xcode_id));
+        assert!(dir_hit.complete);
+    }
+
+    #[test]
+    fn scan_full_with_preset_cancel_exits_cleanly_and_marks_cancelled() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("a/b/c")).unwrap();
+        write_bytes(&root.join("a/b/c/data.bin"), 64 * 1024);
+
+        let opts = ScanOptions {
+            threads: 4,
+            cancel: Some(Arc::new(AtomicBool::new(true))),
+        };
+        let snap = macos_scan::scan_full(root, &opts, 0, |_| {}).unwrap();
+        assert!(snap.cancelled);
+        assert!(!snap.nodes[0].complete);
+
+        let vol = measure_volume(root, snap.nodes[0].total_allocated_bytes, false);
+        let view = snap.build_view(0, 3, vol);
+        assert!(view.cancelled);
+        assert!(!view.current_complete);
     }
 }

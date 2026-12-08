@@ -6,6 +6,7 @@ import type {
   BreadcrumbItem,
   DeepCulprit,
   ScanProgress,
+  SearchResult,
   TreemapNodeView,
   ViewPayload,
 } from "./types";
@@ -96,6 +97,20 @@ export async function getNodeCulprits(nodeId: number): Promise<DeepCulprit[]> {
     return buildDemoCulprits(nodeId);
   }
   return invoke<DeepCulprit[]>("get_node_culprits", { nodeId });
+}
+
+export async function searchNodes(query: string, limit?: number): Promise<SearchResult[]> {
+  if (!isTauriRuntime()) {
+    return searchDemoNodes(query, limit);
+  }
+  return invoke<SearchResult[]>("search_nodes", { query, limit });
+}
+
+export async function cancelScan(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  return invoke<boolean>("cancel_scan");
 }
 
 export async function revealPath(path: string): Promise<void> {
@@ -764,6 +779,43 @@ const DEMO_TREE: TreemapNodeView = {
     },
   ],
 };
+
+function searchDemoNodes(query: string, limit = 50): SearchResult[] {
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  const matches: SearchResult[] = [];
+
+  function walk(node: TreemapNodeView, parentNodeId: number) {
+    if (node.kind !== "summary") {
+      const haystack = `${node.path} ${node.name}`.toLowerCase();
+      if (tokens.every((token) => haystack.includes(token))) {
+        matches.push({
+          key: node.key,
+          node_id: node.node_id,
+          parent_node_id: parentNodeId,
+          name: node.name,
+          path: node.path,
+          kind: node.kind,
+          allocated_bytes: node.allocated_bytes,
+          complete: node.complete,
+        });
+      }
+    }
+    const nextParentId = node.node_id ?? parentNodeId;
+    for (const child of node.children) {
+      walk(child, nextParentId);
+    }
+  }
+
+  walk(DEMO_TREE, DEMO_TREE.node_id ?? 0);
+  matches.sort((a, b) => b.allocated_bytes - a.allocated_bytes);
+  return matches.slice(0, limit);
+}
 
 function findDemoNode(node: TreemapNodeView, id: number): TreemapNodeView | null {
   if (node.node_id === id) return node;

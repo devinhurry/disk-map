@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
+import type { ThemePreference } from "../theme";
 import type { ScanMode, ScanProgress } from "../types";
 import { formatCount, formatDuration } from "../utils/format";
 
@@ -7,11 +8,16 @@ interface TopHeaderProps {
   rootName: string;
   rootPath: string;
   scanning: boolean;
+  stopping: boolean;
+  cancelled: boolean;
   progress: ScanProgress | null;
   lastMode: ScanMode;
   lastDurationMs: number;
   lastDirtyDirs: number;
+  themePreference: ThemePreference;
+  onThemeChange: (pref: ThemePreference) => void;
   onRefreshIncremental: () => void;
+  onCancelScan: () => void;
   onRefreshFull: () => void;
   onPickFolder: () => void;
   onScanHome: () => void;
@@ -23,11 +29,16 @@ export function TopHeader({
   rootName,
   rootPath,
   scanning,
+  stopping,
+  cancelled,
   progress,
   lastMode,
   lastDurationMs,
   lastDirtyDirs,
+  themePreference,
+  onThemeChange,
   onRefreshIncremental,
+  onCancelScan,
   onRefreshFull,
   onPickFolder,
   onScanHome,
@@ -52,17 +63,21 @@ export function TopHeader({
   const modeLabel = messages.scanMode[lastMode];
   const durationLabel = formatDuration(lastDurationMs);
   const statusText = scanning
-    ? progress
-      ? messages.header.scanningDirs(formatCount(progress.scanned_dirs, locale))
-      : messages.header.scanning
-    : lastMode === "incremental"
-      ? messages.header.refreshedIncremental(
-          modeLabel,
-          durationLabel,
-          formatCount(lastDirtyDirs, locale),
-          lastDirtyDirs,
-        )
-      : messages.header.refreshed(modeLabel, durationLabel);
+    ? stopping
+      ? messages.header.stopping
+      : progress
+        ? messages.header.scanningDirs(formatCount(progress.scanned_dirs, locale))
+        : messages.header.scanning
+    : cancelled
+      ? messages.header.stoppedPartial
+      : lastMode === "incremental"
+        ? messages.header.refreshedIncremental(
+            modeLabel,
+            durationLabel,
+            formatCount(lastDirtyDirs, locale),
+            lastDirtyDirs,
+          )
+        : messages.header.refreshed(modeLabel, durationLabel);
 
   return (
     <header className="top-header">
@@ -89,30 +104,49 @@ export function TopHeader({
 
       <div className="top-header-right">
         <div className="header-actions">
-          <button
-            type="button"
-            className="btn-refresh"
-            onClick={onRefreshIncremental}
-            disabled={scanning}
-            title={messages.header.refreshTooltip}
-          >
-            <svg
-              className={scanning ? "icon-spin" : ""}
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          {scanning ? (
+            <button
+              type="button"
+              className="btn-refresh btn-stop"
+              onClick={onCancelScan}
+              disabled={stopping}
+              title={messages.header.stopTooltip}
             >
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <polyline points="21 3 21 9 15 9" />
-            </svg>
-            <span>{scanning ? messages.header.scanningButton : messages.header.refreshButton}</span>
-          </button>
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <rect x="5" y="5" width="14" height="14" rx="2.5" />
+              </svg>
+              <span>{stopping ? messages.header.stoppingButton : messages.header.stopButton}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-refresh"
+              onClick={onRefreshIncremental}
+              title={messages.header.refreshTooltip}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+              <span>{messages.header.refreshButton}</span>
+            </button>
+          )}
 
           <div className="menu-anchor" ref={menuRef}>
             <button
@@ -184,6 +218,39 @@ export function TopHeader({
                   {messages.header.menu.openFda}
                 </button>
                 <div className="menu-divider" />
+                <div className="menu-lang-row">
+                  <span className="menu-lang-label">{messages.header.menu.theme}</span>
+                  <div
+                    className="lang-toggle"
+                    role="group"
+                    aria-label={messages.header.menu.themeGroup}
+                  >
+                    <button
+                      type="button"
+                      className={`lang-toggle-btn ${themePreference === "system" ? "active" : ""}`}
+                      aria-pressed={themePreference === "system"}
+                      onClick={() => onThemeChange("system")}
+                    >
+                      {messages.header.menu.themeAuto}
+                    </button>
+                    <button
+                      type="button"
+                      className={`lang-toggle-btn ${themePreference === "light" ? "active" : ""}`}
+                      aria-pressed={themePreference === "light"}
+                      onClick={() => onThemeChange("light")}
+                    >
+                      {messages.header.menu.themeLight}
+                    </button>
+                    <button
+                      type="button"
+                      className={`lang-toggle-btn ${themePreference === "dark" ? "active" : ""}`}
+                      aria-pressed={themePreference === "dark"}
+                      onClick={() => onThemeChange("dark")}
+                    >
+                      {messages.header.menu.themeDark}
+                    </button>
+                  </div>
+                </div>
                 <div className="menu-lang-row">
                   <span className="menu-lang-label">{messages.header.menu.language}</span>
                   <div

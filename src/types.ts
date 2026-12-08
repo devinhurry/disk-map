@@ -67,6 +67,17 @@ export interface AccessError {
   detail: string;
 }
 
+export interface SearchResult {
+  key: string;
+  node_id: number | null;
+  parent_node_id: number;
+  name: string;
+  path: string;
+  kind: TreeItemKind;
+  allocated_bytes: number;
+  complete: boolean;
+}
+
 export interface ScanProgress {
   mode: ScanMode;
   scanned_dirs: number;
@@ -99,4 +110,5 @@ export interface ViewPayload {
   scanned_at_unix: number;
   total_dirs: number;
   total_files: number;
+  cancelled?: boolean;
 }

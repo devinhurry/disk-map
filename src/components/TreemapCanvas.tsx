@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { localizeNodeName, useI18n, type Messages } from "../i18n";
+import type { ResolvedTheme } from "../theme";
 import type { TreemapNodeView } from "../types";
 import { formatBytes, formatCount, formatPercent } from "../utils/format";
 import { buildNestedTreemapLayout, hitTestLayout, type LayoutBox } from "../utils/squarify";
@@ -8,6 +9,8 @@ interface TreemapCanvasProps {
   root: TreemapNodeView;
   maxDepth: number;
   selectedKey: string | null;
+  resolvedTheme: ResolvedTheme;
+  scanning?: boolean;
   onSelect: (node: TreemapNodeView) => void;
   onDrillDown: (node: TreemapNodeView) => void;
 }
@@ -66,12 +69,59 @@ const PALETTE: PaletteFamily[] = [
   },
 ];
 
+const DARK_PALETTE: PaletteFamily[] = [
+  {
+    shades: ["#3E353C", "#423840", "#473C44", "#4B4049", "#50444D", "#544852"],
+    border: "#1C1A17",
+    text: "#F2EDE6",
+    sub: "#C4BCB2",
+  },
+  {
+    shades: ["#44332A", "#48362D", "#4C392F", "#503C32", "#543F35", "#584338"],
+    border: "#1C1A17",
+    text: "#F2EDE6",
+    sub: "#C4BCB2",
+  },
+  {
+    shades: ["#3E3927", "#423D2A", "#46402D", "#4A4430", "#4E4833", "#524C36"],
+    border: "#1C1A17",
+    text: "#F2EDE6",
+    sub: "#C4BCB2",
+  },
+  {
+    shades: ["#2B3A37", "#2F3E3B", "#33433F", "#374743", "#3B4C48", "#3F504C"],
+    border: "#1C1A17",
+    text: "#F2EDE6",
+    sub: "#C4BCB2",
+  },
+  {
+    shades: ["#30392D", "#343E30", "#384234", "#3C4637", "#404B3B", "#444F3E"],
+    border: "#1C1A17",
+    text: "#F2EDE6",
+    sub: "#C4BCB2",
+  },
+  {
+    shades: ["#463333", "#4A3636", "#4F3A3A", "#533E3E", "#574141", "#5C4545"],
+    border: "#1C1A17",
+    text: "#F2EDE6",
+    sub: "#C4BCB2",
+  },
+  {
+    shades: ["#2D3642", "#313A47", "#353F4C", "#394351", "#3D4857", "#414C5C"],
+    border: "#1C1A17",
+    text: "#F2EDE6",
+    sub: "#C4BCB2",
+  },
+];
+
 const FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif';
 
 export function TreemapCanvas({
   root,
   maxDepth,
   selectedKey,
+  resolvedTheme,
+  scanning = false,
   onSelect,
   onDrillDown,
 }: TreemapCanvasProps) {
@@ -118,10 +168,13 @@ export function TreemapCanvas({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    const isDark = resolvedTheme === "dark";
+    const activePalette = isDark ? DARK_PALETTE : PALETTE;
+
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, size.width, size.height);
-    ctx.fillStyle = "#F7F5F0";
+    ctx.fillStyle = isDark ? "#1E1C19" : "#F7F5F0";
     drawRoundedRect(ctx, 0, 0, size.width, size.height, 8);
     ctx.fill();
 
@@ -129,7 +182,7 @@ export function TreemapCanvas({
     const ordered = [...boxes].sort((a, b) => a.depth - b.depth);
 
     for (const box of ordered) {
-      const palette = PALETTE[box.colorIndex % PALETTE.length];
+      const palette = activePalette[box.colorIndex % activePalette.length];
       const { x, y, w, h } = box.rect;
       const isSelected = selectedKey === box.node.key;
       const isHovered = hoveredBox?.node.key === box.node.key;
@@ -147,7 +200,7 @@ export function TreemapCanvas({
 
       if (isHovered && !isSelected) {
         drawRoundedRect(ctx, x, y, w, h, radius);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
+        ctx.fillStyle = isDark ? "rgba(255, 255, 255, 0.09)" : "rgba(255, 255, 255, 0.16)";
         ctx.fill();
       }
 
@@ -217,13 +270,13 @@ export function TreemapCanvas({
         const radius = selected.depth === 1 ? 6 : selected.depth <= 3 ? 4 : 3;
         drawRoundedRect(ctx, x + 1, y + 1, Math.max(0, w - 2), Math.max(0, h - 2), radius);
         ctx.lineWidth = 2;
-        ctx.strokeStyle = "#1E1B18";
+        ctx.strokeStyle = isDark ? "#F2EDE6" : "#1E1B18";
         ctx.stroke();
       }
     }
 
     ctx.restore();
-  }, [boxes, hoveredBox, messages, selectedKey, size.width, size.height]);
+  }, [boxes, hoveredBox, messages, resolvedTheme, selectedKey, size.width, size.height]);
 
   function locateEvent(e: React.MouseEvent<HTMLCanvasElement>): LayoutBox | null {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -234,7 +287,7 @@ export function TreemapCanvas({
   }
 
   return (
-    <div className="treemap-stage" ref={containerRef}>
+    <div className={`treemap-stage${scanning ? " is-scanning" : ""}`} ref={containerRef}>
       {root.children.length === 0 ? (
         <div className="treemap-empty">{messages.treemap.empty}</div>
       ) : (
