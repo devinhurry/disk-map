@@ -40,6 +40,8 @@ Measured on Apple M5 (10 cores) over **40,458 directories / 269,239 files (18.64
 
 Double-click `run.command` in the project root to run the current local source. It installs frontend dependencies and starts Tauri development mode, rebuilding as the source changes. Requires Rust, Node.js, and `pnpm`. Press Ctrl+C to stop.
 
+Development builds and tests omit debug symbols and generate only the Rust library needed by the macOS executable. Incremental compilation stays enabled to keep subsequent source launches fast.
+
 ### Small-file directory grouping
 
 By default, `.git`, `node_modules`, Python dependencies and common index caches are measured as single directories. Other directories are grouped when they directly contain at least 1,000 files and at least 95% are no larger than 128 KiB. Totals and file/directory counts are retained. Known groups omit internal records until opened; other dense directories are folded in the map.

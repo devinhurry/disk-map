@@ -6,7 +6,8 @@ license.workspace = true
 
 [lib]
 name = "disk_map_app_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# The macOS executable links this Rust library; mobile/FFI library outputs aren't needed.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

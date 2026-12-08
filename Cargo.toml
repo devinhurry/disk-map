@@ -11,6 +11,11 @@ version = "0.2.1"
 edition = "2021"
 license = "MIT"
 
+# Keep local app builds and tests small while retaining incremental compilation.
+# The test profile inherits these settings from dev.
+[profile.dev]
+debug = 0
+
 [workspace.dependencies]
 anyhow = "1.0"
 bincode = "1.3"
