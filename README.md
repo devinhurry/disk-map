@@ -55,6 +55,10 @@ ln -sf "$(pwd)/target/release/disk-map" ~/.local/bin/disk-map
 
 > **Full Disk Access:** To inspect protected macOS locations (Mail, Messages, system containers) when scanning `/System/Volumes/Data`, grant Disk Map Full Disk Access via the top-right `⋯` menu, then run a full rescan.
 
+## Credits
+
+Interface and space map design inspired by [devinhurry/mac-treemap](https://github.com/devinhurry/mac-treemap).
+
 ## License
 
 MIT

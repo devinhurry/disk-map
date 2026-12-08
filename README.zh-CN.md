@@ -55,6 +55,10 @@ ln -sf "$(pwd)/target/release/disk-map" ~/.local/bin/disk-map
 
 > **完全磁盘访问权限**：如需扫描整个数据卷（`/System/Volumes/Data`）下的受限目录，可在应用右上角 `⋯` 菜单中打开系统权限设置，为 Disk Map 授权后执行一次全量重扫。
 
+## 致谢
+
+界面与空间地图设计灵感源自 [devinhurry/mac-treemap](https://github.com/devinhurry/mac-treemap)。
+
 ## License
 
 MIT
