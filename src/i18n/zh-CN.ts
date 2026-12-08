@@ -7,6 +7,7 @@ export const zhCN: Messages = {
     subtree_refresh: "局部刷新",
   },
   summary: {
+    suffix: "汇总",
     git: ".git · 汇总",
     otherItems: "其余项目 · 汇总",
     looseFiles: "零散文件 · 汇总",
@@ -15,9 +16,14 @@ export const zhCN: Messages = {
     loadingRootPath: "正在加载...",
     refreshButton: "刷新",
     scanningButton: "扫描中",
+    stopButton: "停止",
+    stoppingButton: "正在停止...",
     refreshTooltip: "使用系统变更日志极速增量刷新",
+    stopTooltip: "停止当前扫描并保留已扫描的部分结果",
     moreActions: "更多操作",
     scanning: "正在扫描...",
+    stopping: "正在停止...",
+    stoppedPartial: "已停止 · 显示部分结果",
     scanningDirs: (count: string) => `正在扫描 · ${count} 目录`,
     refreshed: (mode: string, duration: string) => `已刷新 · ${mode} ${duration}`,
     refreshedIncremental: (mode: string, duration: string, dirtyCount: string) =>
@@ -28,7 +34,15 @@ export const zhCN: Messages = {
       pickFolderTitle: "选择要扫描的目录",
       scanHome: "扫描个人主目录 (~)",
       scanDataVolume: "扫描整个数据卷 (/System/Volumes/Data)",
+      exportHtml: "导出离线 HTML 快照...",
       openFda: "打开完全磁盘访问权限设置",
+      summarizeSmall: "合并小文件目录",
+      includeCloud: "包含桌面与云盘",
+      theme: "主题",
+      themeGroup: "切换主题",
+      themeAuto: "自动",
+      themeLight: "浅色",
+      themeDark: "深色",
       language: "语言",
       languageGroup: "切换语言",
     },
@@ -38,6 +52,7 @@ export const zhCN: Messages = {
     total: "总容量",
     scanned: "已扫描目录",
     unlocated: "未定位",
+    viewInaccessible: "查看无法访问的位置",
     systemAndOther: "系统及其他",
     systemReserved: "系统保留",
     available: "可用",
@@ -60,6 +75,12 @@ export const zhCN: Messages = {
     depth2: "二层",
     depth3: "三层",
     depth4: "四层",
+    searchPlaceholder: "搜索路径...",
+    searchAria: "搜索已扫描路径",
+    searchResultsAria: "搜索结果",
+    searchLoading: "搜索中...",
+    searchEmpty: "没有匹配的路径",
+    scanProgressDirs: (count: string) => `正在扫描 ${count} 个目录`,
   },
   loading: {
     scanningTitle: "正在高速扫描目录空间...",
@@ -68,6 +89,9 @@ export const zhCN: Messages = {
   },
   toast: {
     close: "关闭提示",
+    exportSuccess: (fileName: string, fullPath: string) =>
+      `已导出离线 HTML 快照：${fileName}（${fullPath}）`,
+    exportDesktopOnly: "离线 HTML 快照导出仅在桌面端应用中可用。",
   },
   treemap: {
     empty: "当前目录没有可展示的子项",
@@ -85,9 +109,10 @@ export const zhCN: Messages = {
     revealInFinder: "在访达中显示",
     foldedNote: (levels: number) => `已自动合并 ${levels} 层单主导路径`,
     refreshed: "已刷新",
-    grouped: "已汇总",
     partialStats: "部分统计（含无权限子项）",
     moveToTrash: "移到废纸篓...",
+    expandContents: "查看内部文件",
+    expandingContents: "正在展开...",
     details: "详细信息",
     kindLabel: "类型",
     kind: {
@@ -98,13 +123,47 @@ export const zhCN: Messages = {
     filesLabel: "文件数量",
     subfoldersLabel: "子目录数",
     modifiedLabel: "最近修改",
+    purposeLabel: "用途提示",
     topItems: "主要占用项",
     deepHotspots: "深层大户",
+  },
+  purpose: {
+    rebuildable_cache: {
+      label: "可重建缓存",
+      hint: "通常为应用或构建工具的缓存，清理后可自动重新生成。",
+    },
+    build_output: {
+      label: "构建产物",
+      hint: "通常为编译产物或依赖目录，清理后可通过重新构建恢复。",
+    },
+    app_data: {
+      label: "应用数据",
+      hint: "属于应用容器或支持数据，清理前请确认不再需要其中的配置与记录。",
+    },
+    model_weights: {
+      label: "模型权重",
+      hint: "体积较大的 AI 模型文件或检查点，清理后可释放可观空间，再次使用需重新下载。",
+    },
+    general: {
+      label: "常规文件",
+      hint: "常规用户或项目文件，移到废纸篓前请确认内容。",
+    },
   },
   details: {
     viewSwitchAria: "详情视图切换",
     directItems: (count: string) => `当前目录子项（${count}）`,
     largestFiles: (count: string) => `子树最大文件（${count}）`,
+    apfsLedger: "物理盘与 APFS 总账",
+    ledger: {
+      unavailable: "当前目录暂不可用物理盘与 APFS 总账信息。",
+      diskImagesNote: "仅展示当前物理盘上的 APFS 容器，已排除挂载的磁盘映像。",
+      containerLabel: (device: string) => `APFS 容器 · ${device}`,
+      metadataAndOverhead: "元数据与开销",
+      freeSpace: "空闲",
+      partitionRemainder: "分区布局余量",
+      mappedInSpaceMap: "空间地图已统计",
+      unlocatedOnDataVolume: "Data 卷未定位差额",
+    },
     columns: {
       nameAndPath: "名称与路径",
       size: "占用空间",
@@ -119,16 +178,35 @@ export const zhCN: Messages = {
   },
   errors: {
     bannerTitle: (count: string) => `存在 ${count} 个无法读取的路径`,
+    bannerTitleCombined: (errCount: string, _errRaw: number, excludedCount: string) =>
+      `${errCount} 个无法访问 · ${excludedCount} 个默认未扫描`,
+    bannerTitleExcludedOnly: (count: string) => `${count} 个路径默认未扫描`,
     bannerDesc:
       "macOS 默认会拦截邮件、信息容器及部分系统目录。为 Disk Map 开启「完全磁盘访问权限」后重新扫描，即可补齐未定位空间。",
+    bannerDescExcludedOnly:
+      "桌面、文稿与云盘同步目录默认跳过，以避免触发 iCloud 或云盘按需下载。可点击右侧按钮一键开启扫描。",
     openSettings: "打开系统权限设置",
     rescanAfterGranting: "授权后重新扫描",
-    searchPlaceholder: "筛选无法访问的路径...",
+    includeCloudButton: "开启桌面与云盘扫描",
+    searchPlaceholder: "筛选无法访问或默认跳过的路径...",
     shownCount: (shown: string, total: string) => `显示 ${shown} / ${total} 条`,
     columns: {
       path: "路径",
+      status: "状态",
       reason: "原因",
       detail: "系统详情",
+    },
+    status: {
+      inaccessible: "无法访问",
+      excluded: "默认未扫描",
+    },
+    excludedReasons: {
+      cloud_sync: "桌面与云盘同步目录",
+      self_cache: "Disk Map 自身缓存",
+    },
+    excludedDetails: {
+      cloud_sync: "默认跳过，避免触发 iCloud 或云盘按需下载",
+      self_cache: "已排除应用自身缓存目录",
     },
     reasons: {
       permission_denied: "无访问权限",
@@ -143,6 +221,19 @@ export const zhCN: Messages = {
   trashModal: {
     title: "确认移到废纸篓？",
     desc: "将以下项目移入 macOS 废纸篓（不会永久擦除，可随时在废纸篓中放回原处）：",
+    checking: "正在检查进程占用与文件链接...",
+    purposePrefix: "用途提示",
+    activeHandlesTitle: "以下进程正在使用目标中的文件，请先关闭后再移到废纸篓。",
+    activeHandlesMore: (count: number) => `另有 ${count} 个占用进程`,
+    hardlinksCaveat: (count: string) =>
+      `包含 ${count} 个硬链接文件，移到废纸篓后可能不会立即释放全部统计空间。`,
+    sparseCaveat: (count: string) =>
+      `包含 ${count} 个稀疏文件，移到废纸篓后实际释放的物理空间可能小于逻辑大小。`,
+    hardlinksAndSparseCaveat: (hardlinked: string, sparse: string) =>
+      `包含 ${hardlinked} 个硬链接文件和 ${sparse} 个稀疏文件，移到废纸篓后可能不会立即释放全部统计空间。`,
+    lsofSkipped: "当前未能完成进程占用检查（不阻止移到废纸篓）。",
+    partialInspection: "目标目录较大，预检仅抽样检查了部分文件。",
+    preflightFailed: "移到废纸篓前无法完成安全预检：",
     cancel: "取消",
     confirm: "移到废纸篓",
     moving: "正在移动...",

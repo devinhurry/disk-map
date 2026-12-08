@@ -1,14 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AccessError,
   BreadcrumbItem,
   DeepCulprit,
+  ExcludedEntry,
+  PhysicalLedger,
   ScanProgress,
+  SearchResult,
+  TrashPreflight,
   TreemapNodeView,
   ViewPayload,
 } from "./types";
+import { classifyPathPurpose } from "./utils/purpose";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -25,40 +30,71 @@ export async function openRoot(
   path: string,
   maxDepth: number,
   forceFull: boolean,
+  includeCloud?: boolean,
+  summarizeSmall?: boolean,
 ): Promise<ViewPayload> {
   if (!isTauriRuntime()) {
+    applyDemoOptions(includeCloud, summarizeSmall);
     return buildBrowserDemoPayload(0, maxDepth, forceFull ? "full" : "incremental");
   }
   return invoke<ViewPayload>("open_root", {
     path,
     maxDepth,
     forceFull,
+    includeCloud,
+    summarizeSmall,
   });
 }
 
 export async function refreshIncremental(
   currentNodeId: number,
   maxDepth: number,
+  includeCloud?: boolean,
+  summarizeSmall?: boolean,
 ): Promise<ViewPayload> {
   if (!isTauriRuntime()) {
+    applyDemoOptions(includeCloud, summarizeSmall);
     return buildBrowserDemoPayload(currentNodeId, maxDepth, "incremental");
   }
   return invoke<ViewPayload>("refresh_incremental", {
     currentNodeId,
     maxDepth,
+    includeCloud,
+    summarizeSmall,
   });
 }
 
 export async function refreshFull(
   currentNodeId: number,
   maxDepth: number,
+  includeCloud?: boolean,
+  summarizeSmall?: boolean,
 ): Promise<ViewPayload> {
   if (!isTauriRuntime()) {
+    applyDemoOptions(includeCloud, summarizeSmall);
     return buildBrowserDemoPayload(currentNodeId, maxDepth, "full");
   }
   return invoke<ViewPayload>("refresh_full", {
     currentNodeId,
     maxDepth,
+    includeCloud,
+    summarizeSmall,
+  });
+}
+
+export async function expandDirectory(
+  nodeId: number,
+  maxDepth: number,
+  currentNodeId: number,
+): Promise<ViewPayload> {
+  if (!isTauriRuntime()) {
+    demoExpandedNodeIds.add(nodeId);
+    return buildBrowserDemoPayload(currentNodeId, maxDepth, "incremental");
+  }
+  return invoke<ViewPayload>("expand_directory", {
+    nodeId,
+    maxDepth,
+    currentNodeId,
   });
 }
 
@@ -98,9 +134,30 @@ export async function getNodeCulprits(nodeId: number): Promise<DeepCulprit[]> {
   return invoke<DeepCulprit[]>("get_node_culprits", { nodeId });
 }
 
+export async function searchNodes(query: string, limit?: number): Promise<SearchResult[]> {
+  if (!isTauriRuntime()) {
+    return searchDemoNodes(query, limit);
+  }
+  return invoke<SearchResult[]>("search_nodes", { query, limit });
+}
+
+export async function cancelScan(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  return invoke<boolean>("cancel_scan");
+}
+
 export async function revealPath(path: string): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke<void>("reveal_path", { path });
+}
+
+export async function inspectTrashTarget(path: string): Promise<TrashPreflight> {
+  if (!isTauriRuntime()) {
+    return buildDemoTrashPreflight(path);
+  }
+  return invoke<TrashPreflight>("inspect_trash_target", { path });
 }
 
 export async function trashPath(
@@ -112,6 +169,35 @@ export async function trashPath(
     return buildBrowserDemoPayload(currentNodeId, maxDepth, "subtree_refresh");
   }
   return invoke<ViewPayload>("trash_path", { path, currentNodeId, maxDepth });
+}
+
+export async function exportOfflineHtml(
+  currentNodeId: number,
+  maxDepth: number,
+  locale: string,
+  defaultName: string,
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const safeName =
+    defaultName
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "snapshot";
+  const outputPath = await saveDialog({
+    defaultPath: `disk-map-${safeName}.html`,
+    filters: [{ name: "HTML", extensions: ["html"] }],
+  });
+  if (!outputPath) {
+    return null;
+  }
+  return invoke<string>("export_offline_html", {
+    currentNodeId,
+    maxDepth,
+    locale,
+    outputPath,
+  });
 }
 
 export async function openFdaSettings(): Promise<void> {
@@ -132,6 +218,7 @@ export async function pickDirectory(defaultPath?: string, title?: string): Promi
 
 export async function subscribeScanEvents(handlers: {
   onCachedView?: (view: ViewPayload) => void;
+  onLiveView?: (view: ViewPayload) => void;
   onProgress?: (progress: ScanProgress) => void;
 }): Promise<() => void> {
   if (!isTauriRuntime()) return () => {};
@@ -140,6 +227,13 @@ export async function subscribeScanEvents(handlers: {
     unlisteners.push(
       await listen<ViewPayload>("disk-map://cached-view", (e) => {
         handlers.onCachedView?.(e.payload);
+      }),
+    );
+  }
+  if (handlers.onLiveView) {
+    unlisteners.push(
+      await listen<ViewPayload>("disk-map://live-view", (e) => {
+        handlers.onLiveView?.(e.payload);
       }),
     );
   }
@@ -161,6 +255,89 @@ export async function subscribeScanEvents(handlers: {
 
 const GB = 1_000_000_000;
 const MB = 1_000_000;
+
+let demoIncludeCloud = false;
+let demoSummarizeSmall = true;
+const demoExpandedNodeIds = new Set<number>();
+
+function applyDemoOptions(includeCloud?: boolean, summarizeSmall?: boolean) {
+  if (typeof includeCloud === "boolean") {
+    demoIncludeCloud = includeCloud;
+  }
+  if (typeof summarizeSmall === "boolean") {
+    if (summarizeSmall !== demoSummarizeSmall) {
+      demoExpandedNodeIds.clear();
+    }
+    demoSummarizeSmall = summarizeSmall;
+  }
+}
+
+const DEMO_EXCLUDED_PATHS: ExcludedEntry[] = [
+  {
+    path: "/System/Volumes/Data/Users/dev/Desktop",
+    reason: "cloud_sync",
+  },
+  {
+    path: "/System/Volumes/Data/Users/dev/Documents",
+    reason: "cloud_sync",
+  },
+  {
+    path: "/System/Volumes/Data/Users/dev/Library/Mobile Documents",
+    reason: "cloud_sync",
+  },
+  {
+    path: "/System/Volumes/Data/Users/dev/Library/CloudStorage",
+    reason: "cloud_sync",
+  },
+  {
+    path: "/System/Volumes/Data/Users/dev/Library/Caches/com.fancive.disk-map",
+    reason: "self_cache",
+  },
+];
+
+const DEMO_LEDGER: PhysicalLedger = {
+  physical_device: "disk0",
+  physical_bytes: Math.round(500.28 * GB),
+  layout_remainder_bytes: Math.round(5.9 * GB),
+  data_volume_device: "disk3s5",
+  data_volume_used_bytes: Math.round(420.01 * GB),
+  same_data_volume: true,
+  containers: [
+    {
+      device: "disk3",
+      capacity_bytes: Math.round(494.38 * GB),
+      free_bytes: Math.round(22.55 * GB),
+      metadata_remainder_bytes: Math.round(14.74 * GB),
+      volumes: [
+        {
+          device: "disk3s5",
+          name: "Data",
+          used_bytes: Math.round(420.01 * GB),
+        },
+        {
+          device: "disk3s6",
+          name: "VM",
+          used_bytes: Math.round(16.11 * GB),
+        },
+        {
+          device: "disk3s1s1",
+          name: "Macintosh HD",
+          used_bytes: Math.round(11.24 * GB),
+        },
+        {
+          device: "disk3s2",
+          name: "Preboot",
+          used_bytes: Math.round(7.49 * GB),
+        },
+        {
+          device: "disk3s3",
+          name: "Recovery",
+          used_bytes: Math.round(2.24 * GB),
+        },
+      ],
+    },
+  ],
+};
 
 const DEMO_ERRORS: AccessError[] = [
   {
@@ -614,17 +791,59 @@ const DEMO_TREE: TreemapNodeView = {
           ],
         },
         {
-          key: "summary:1",
-          node_id: null,
-          name: ".git · 汇总",
+          key: "dir:9",
+          node_id: 9,
+          name: ".git",
           path: "/System/Volumes/Data/Users/dev/projects/Galaxy-on-Fire-2-Unity-Remake-2026/.git",
-          kind: "summary",
+          kind: "directory",
           allocated_bytes: Math.round(3.37 * GB),
           file_count: 1_420,
           dir_count: 210,
           mtime_secs: 1796688200,
           complete: true,
-          children: [],
+          aggregated: true,
+          children: [
+            {
+              key: "dir:90",
+              node_id: 90,
+              name: "objects",
+              path: "/System/Volumes/Data/Users/dev/projects/Galaxy-on-Fire-2-Unity-Remake-2026/.git/objects",
+              kind: "directory",
+              allocated_bytes: Math.round(3.18 * GB),
+              file_count: 1_240,
+              dir_count: 196,
+              mtime_secs: 1796688200,
+              complete: true,
+              children: [
+                {
+                  key: "file:90:pack-8f2c.pack",
+                  node_id: null,
+                  name: "pack-8f2c.pack",
+                  path: "/System/Volumes/Data/Users/dev/projects/Galaxy-on-Fire-2-Unity-Remake-2026/.git/objects/pack/pack-8f2c.pack",
+                  kind: "file",
+                  allocated_bytes: Math.round(2.74 * GB),
+                  file_count: 1,
+                  dir_count: 0,
+                  mtime_secs: 1796688200,
+                  complete: true,
+                  children: [],
+                },
+              ],
+            },
+            {
+              key: "dir:91",
+              node_id: 91,
+              name: "logs",
+              path: "/System/Volumes/Data/Users/dev/projects/Galaxy-on-Fire-2-Unity-Remake-2026/.git/logs",
+              kind: "directory",
+              allocated_bytes: Math.round(190 * MB),
+              file_count: 180,
+              dir_count: 14,
+              mtime_secs: 1796687500,
+              complete: true,
+              children: [],
+            },
+          ],
         },
       ],
     },
@@ -682,17 +901,45 @@ const DEMO_TREE: TreemapNodeView = {
       complete: true,
       children: [
         {
-          key: "summary:11",
-          node_id: null,
-          name: ".git · 汇总",
-          path: "/System/Volumes/Data/Users/dev/projects/smart-lab-cz/.git",
-          kind: "summary",
+          key: "dir:17",
+          node_id: 17,
+          name: "node_modules",
+          path: "/System/Volumes/Data/Users/dev/projects/smart-lab-cz/node_modules",
+          kind: "directory",
           allocated_bytes: Math.round(3.5 * GB),
           file_count: 22_000,
           dir_count: 1_900,
           mtime_secs: 1796600000,
           complete: true,
-          children: [],
+          aggregated: true,
+          children: [
+            {
+              key: "dir:170",
+              node_id: 170,
+              name: "@esbuild",
+              path: "/System/Volumes/Data/Users/dev/projects/smart-lab-cz/node_modules/@esbuild",
+              kind: "directory",
+              allocated_bytes: Math.round(1.92 * GB),
+              file_count: 9_800,
+              dir_count: 740,
+              mtime_secs: 1796600000,
+              complete: true,
+              children: [],
+            },
+            {
+              key: "dir:171",
+              node_id: 171,
+              name: "typescript",
+              path: "/System/Volumes/Data/Users/dev/projects/smart-lab-cz/node_modules/typescript",
+              kind: "directory",
+              allocated_bytes: Math.round(1.58 * GB),
+              file_count: 12_200,
+              dir_count: 1_160,
+              mtime_secs: 1796599500,
+              complete: true,
+              children: [],
+            },
+          ],
         },
       ],
     },
@@ -765,6 +1012,43 @@ const DEMO_TREE: TreemapNodeView = {
   ],
 };
 
+function searchDemoNodes(query: string, limit = 50): SearchResult[] {
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  const matches: SearchResult[] = [];
+
+  function walk(node: TreemapNodeView, parentNodeId: number) {
+    if (node.kind !== "summary") {
+      const haystack = `${node.path} ${node.name}`.toLowerCase();
+      if (tokens.every((token) => haystack.includes(token))) {
+        matches.push({
+          key: node.key,
+          node_id: node.node_id,
+          parent_node_id: parentNodeId,
+          name: node.name,
+          path: node.path,
+          kind: node.kind,
+          allocated_bytes: node.allocated_bytes,
+          complete: node.complete,
+        });
+      }
+    }
+    const nextParentId = node.node_id ?? parentNodeId;
+    for (const child of node.children) {
+      walk(child, nextParentId);
+    }
+  }
+
+  walk(DEMO_TREE, DEMO_TREE.node_id ?? 0);
+  matches.sort((a, b) => b.allocated_bytes - a.allocated_bytes);
+  return matches.slice(0, limit);
+}
+
 function findDemoNode(node: TreemapNodeView, id: number): TreemapNodeView | null {
   if (node.node_id === id) return node;
   for (const c of node.children) {
@@ -772,6 +1056,36 @@ function findDemoNode(node: TreemapNodeView, id: number): TreemapNodeView | null
     if (found) return found;
   }
   return null;
+}
+
+function findDemoNodeByPath(node: TreemapNodeView, targetPath: string): TreemapNodeView | null {
+  if (node.path === targetPath) return node;
+  for (const c of node.children) {
+    const found = findDemoNodeByPath(c, targetPath);
+    if (found) return found;
+  }
+  return null;
+}
+
+function buildDemoTrashPreflight(path: string): TrashPreflight {
+  const matched = findDemoNodeByPath(DEMO_TREE, path);
+  const segs = path.split("/").filter(Boolean);
+  const fallbackName = segs[segs.length - 1] || path;
+  const allocated = matched?.allocated_bytes ?? Math.round(128 * MB);
+  return {
+    path,
+    name: matched?.name ?? fallbackName,
+    is_dir: matched ? matched.kind === "directory" : true,
+    file_count: matched?.file_count ?? 1,
+    allocated_bytes: allocated,
+    logical_bytes: allocated,
+    hardlinked_files: 0,
+    sparse_files: 0,
+    purpose: classifyPathPurpose(path),
+    active_handles: [],
+    lsof_checked: true,
+    partial_inspection: false,
+  };
 }
 
 function findDemoAncestors(node: TreemapNodeView, targetId: number): TreemapNodeView[] | null {
@@ -783,13 +1097,30 @@ function findDemoAncestors(node: TreemapNodeView, targetId: number): TreemapNode
   return null;
 }
 
-function pruneDemoTree(node: TreemapNodeView, depthRemaining: number): TreemapNodeView {
-  if (depthRemaining <= 0 || node.children.length === 0) {
-    return { ...node, children: [] };
+function isDemoNodeAggregated(node: TreemapNodeView): boolean {
+  return Boolean(
+    demoSummarizeSmall &&
+      node.aggregated &&
+      node.node_id !== null &&
+      !demoExpandedNodeIds.has(node.node_id),
+  );
+}
+
+function pruneDemoTree(
+  node: TreemapNodeView,
+  depthRemaining: number,
+  depthFromViewRoot = 0,
+): TreemapNodeView {
+  const suppressChildren = depthFromViewRoot >= 1 && isDemoNodeAggregated(node);
+  if (suppressChildren || depthRemaining <= 0 || node.children.length === 0) {
+    return { ...node, aggregated: suppressChildren, children: [] };
   }
   return {
     ...node,
-    children: node.children.map((child) => pruneDemoTree(child, depthRemaining - 1)),
+    aggregated: false,
+    children: node.children.map((child) =>
+      pruneDemoTree(child, depthRemaining - 1, depthFromViewRoot + 1),
+    ),
   };
 }
 
@@ -915,6 +1246,7 @@ function buildBrowserDemoPayload(
       dir_count: c.dir_count,
       mtime_secs: c.mtime_secs,
       complete: c.complete,
+      aggregated: isDemoNodeAggregated(c),
     })),
     largest_files: [
       {
@@ -965,5 +1297,11 @@ function buildBrowserDemoPayload(
     scanned_at_unix: Math.floor(Date.now() / 1000),
     total_dirs: 19_413,
     total_files: 184_230,
+    include_cloud: demoIncludeCloud,
+    summarize_small: demoSummarizeSmall,
+    excluded_paths: demoIncludeCloud
+      ? DEMO_EXCLUDED_PATHS.filter((entry) => entry.reason !== "cloud_sync")
+      : DEMO_EXCLUDED_PATHS,
+    ledger: DEMO_LEDGER,
   };
 }

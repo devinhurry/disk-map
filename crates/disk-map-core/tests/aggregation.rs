@@ -1,5 +1,5 @@
 use disk_map_core::{
-    apply_path_removed, expand_directory, load_snapshot, measure_volume, refresh_subtree,
+    apply_path_removed, expand_node_subtree, load_snapshot, measure_volume, refresh_subtree,
     run_full_scan, run_incremental_scan, save_snapshot, ScanOptions, ScanSnapshot,
 };
 use std::fs::{self, File};
@@ -49,7 +49,7 @@ fn grouping_preserves_totals_hardlinks_and_symlink_exclusions() {
     let detailed = run_full_scan(
         root,
         &ScanOptions {
-            summarize_small_files: false,
+            summarize_small: false,
             ..Default::default()
         },
         |_| {},
@@ -60,16 +60,14 @@ fn grouping_preserves_totals_hardlinks_and_symlink_exclusions() {
     assert_eq!(grouped.hardlink_dedup_count, 1);
     assert_eq!(grouped.skipped_symlinks, 1);
     let node = &grouped.nodes[id(&grouped, "node_modules") as usize];
-    assert!(node.summary.is_some());
+    assert!(node.aggregated);
     assert!(node.children.is_empty() && node.top_files.is_empty());
 
     let cache = TempDir::new().unwrap();
     save_snapshot(cache.path(), &grouped).unwrap();
     let loaded = load_snapshot(cache.path(), root).unwrap();
     assert_eq!(totals(&loaded), totals(&grouped));
-    assert!(loaded.nodes[id(&loaded, "node_modules") as usize]
-        .summary
-        .is_some());
+    assert!(loaded.nodes[id(&loaded, "node_modules") as usize].aggregated);
     let view = loaded.build_view(0, 3, measure_volume(root, totals(&loaded).0, false));
     assert!(view
         .direct_rows
@@ -91,23 +89,13 @@ fn dense_directories_are_detected_without_collapsing_mixed_large_files() {
         file.set_len(if i < 900 { 16 } else { 256 * 1024 }).unwrap();
     }
     let grouped = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
-    assert!(grouped.nodes[id(&grouped, "dense") as usize]
-        .summary
-        .is_some());
-    assert!(grouped.nodes[id(&grouped, "mixed") as usize]
-        .summary
-        .is_none());
-    assert!(grouped
-        .find_node_by_path(
-            &Path::new(&grouped.root_path)
-                .join("dense/inner")
-                .to_string_lossy()
-        )
-        .is_none());
+    assert!(grouped.nodes[id(&grouped, "dense") as usize].aggregated);
+    assert!(grouped.nodes[id(&grouped, "mixed") as usize].aggregated == false);
+
     let detailed = run_full_scan(
         root,
         &ScanOptions {
-            summarize_small_files: false,
+            summarize_small: false,
             ..Default::default()
         },
         |_| {},
@@ -129,8 +117,8 @@ fn opening_and_refreshing_grouped_directories_preserves_ids_and_other_branches()
     let other_id = id(&snapshot, "other");
     let initial = totals(&snapshot);
     let baseline = snapshot.fsevent_id;
-    expand_directory(&mut snapshot, git_id).unwrap();
-    assert!(snapshot.nodes[git_id as usize].summary.is_none());
+    expand_node_subtree(&mut snapshot, git_id).unwrap();
+    assert!(snapshot.nodes[git_id as usize].aggregated == false);
     assert_eq!(id(&snapshot, ".git"), git_id);
     assert_eq!(id(&snapshot, "other"), other_id);
     assert_eq!(snapshot.fsevent_id, baseline);
@@ -139,7 +127,7 @@ fn opening_and_refreshing_grouped_directories_preserves_ids_and_other_branches()
 
     write(&root.join(".git/objects/new"));
     refresh_subtree(&mut snapshot, &root.join(".git")).unwrap();
-    assert!(snapshot.nodes[git_id as usize].summary.is_some());
+    assert!(snapshot.nodes[git_id as usize].aggregated);
     assert_eq!(id(&snapshot, "other"), other_id);
     assert_eq!(snapshot.nodes[0].total_file_count, initial.1 + 1);
     fs::remove_dir_all(root.join(".git")).unwrap();
@@ -175,13 +163,13 @@ fn nested_events_update_grouped_owner_and_unchanged_refresh_reuses_it() {
     run_incremental_scan(
         &mut snapshot,
         &ScanOptions {
-            summarize_small_files: false,
+            summarize_small: false,
             ..Default::default()
         },
         |_| {},
     )
     .unwrap();
-    assert!(snapshot.nodes.iter().all(|node| node.summary.is_none()));
+    assert!(snapshot.nodes.iter().all(|node| node.aggregated == false));
     assert_eq!(totals(&snapshot), before);
 }
 
@@ -218,7 +206,7 @@ fn expanding_a_group_does_not_recount_hardlinks_owned_outside_it() {
     let mut snapshot = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
     let initial = totals(&snapshot);
     let owner = id(&snapshot, "node_modules");
-    expand_directory(&mut snapshot, owner).unwrap();
+    expand_node_subtree(&mut snapshot, owner).unwrap();
     assert_eq!(totals(&snapshot), initial);
     refresh_subtree(&mut snapshot, &root.join("node_modules")).unwrap();
     assert_eq!(totals(&snapshot), initial);

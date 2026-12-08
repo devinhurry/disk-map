@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  cancelScan,
+  expandDirectory,
+  exportOfflineHtml,
   getAccessErrors,
   getDefaultRoot,
   getNodeCulprits,
   getView,
+  isTauriRuntime,
   openFdaSettings,
   openRoot,
   pickDirectory,
@@ -11,6 +15,7 @@ import {
   refreshFull,
   refreshIncremental,
   revealPath,
+  searchNodes,
   subscribeScanEvents,
   trashPath,
 } from "./api";
@@ -22,17 +27,41 @@ import { TrashConfirmModal } from "./components/TrashConfirmModal";
 import { TreemapCanvas } from "./components/TreemapCanvas";
 import { VolumeSummary } from "./components/VolumeSummary";
 import { localizeNodeName, useI18n } from "./i18n";
+import { useTheme } from "./theme";
 import type {
   AccessError,
   DeepCulprit,
   DiskRowItem,
   ScanProgress,
+  SearchResult,
   TreemapNodeView,
   ViewPayload,
 } from "./types";
 import { formatBytes, formatCount } from "./utils/format";
 
 type ActiveTab = "map" | "details" | "errors";
+
+const SUMMARIZE_SMALL_KEY = "disk-map-summarize-small";
+const INCLUDE_CLOUD_KEY = "disk-map-include-cloud";
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+  } catch {
+    // Ignore storage access failures in restricted environments.
+  }
+  return fallback;
+}
+
+function writeStoredBool(key: string, value: boolean): void {
+  try {
+    window.localStorage.setItem(key, value ? "true" : "false");
+  } catch {
+    // Ignore storage write failures in restricted environments.
+  }
+}
 
 interface PendingTrash {
   name: string;
@@ -51,6 +80,7 @@ function findNodeByKey(node: TreemapNodeView, key: string): TreemapNodeView | nu
 
 export function App() {
   const { locale, messages } = useI18n();
+  const { themePreference, setThemePreference, resolvedTheme } = useTheme();
   const [view, setView] = useState<ViewPayload | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("map");
   const [maxDepth, setMaxDepth] = useState<number>(0);
@@ -61,11 +91,31 @@ export function App() {
   } | null>(null);
   const [crumbMenuOpen, setCrumbMenuOpen] = useState<boolean>(false);
   const crumbMenuRef = useRef<HTMLSpanElement>(null);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [searchLoading, setSearchLoading] = useState<boolean>(false);
+  const searchSeqRef = useRef<number>(0);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
   const [errors, setErrors] = useState<AccessError[]>([]);
   const [scanning, setScanning] = useState<boolean>(true);
+  const [stopping, setStopping] = useState<boolean>(false);
   const [refreshingDir, setRefreshingDir] = useState<boolean>(false);
+  const [expandingDir, setExpandingDir] = useState<boolean>(false);
+  const [summarizeSmall, setSummarizeSmall] = useState<boolean>(() =>
+    readStoredBool(SUMMARIZE_SMALL_KEY, true),
+  );
+  const [includeCloud, setIncludeCloud] = useState<boolean>(() =>
+    readStoredBool(INCLUDE_CLOUD_KEY, false),
+  );
+  const summarizeSmallRef = useRef<boolean>(summarizeSmall);
+  const includeCloudRef = useRef<boolean>(includeCloud);
+  summarizeSmallRef.current = summarizeSmall;
+  includeCloudRef.current = includeCloud;
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
+  const [infoToast, setInfoToast] = useState<string | null>(null);
+  const [exportingHtml, setExportingHtml] = useState<boolean>(false);
   const [pendingTrash, setPendingTrash] = useState<PendingTrash | null>(null);
   const [trashing, setTrashing] = useState<boolean>(false);
 
@@ -75,6 +125,13 @@ export function App() {
     setTimeout(() => {
       setErrorToast((cur) => (cur === text ? null : cur));
     }, 5000);
+  }, []);
+
+  const showInfo = useCallback((text: string) => {
+    setInfoToast(text);
+    setTimeout(() => {
+      setInfoToast((cur) => (cur === text ? null : cur));
+    }, 4000);
   }, []);
 
   const pickDefaultSelection = useCallback((payload: ViewPayload): TreemapNodeView => {
@@ -92,9 +149,19 @@ export function App() {
   const loadRoot = useCallback(
     async (path: string, depth: number, forceFull: boolean) => {
       setScanning(true);
+      setStopping(false);
       setProgress(null);
+      setSearchQuery("");
+      setSearchResults([]);
+      setSearchOpen(false);
       try {
-        const next = await openRoot(path, depth, forceFull);
+        const next = await openRoot(
+          path,
+          depth,
+          forceFull,
+          includeCloudRef.current,
+          summarizeSmallRef.current,
+        );
         setView(next);
         setSelectedNode(pickDefaultSelection(next));
         if (next.error_count > 0) {
@@ -106,6 +173,7 @@ export function App() {
         showError(err);
       } finally {
         setScanning(false);
+        setStopping(false);
         setProgress(null);
       }
     },
@@ -118,6 +186,16 @@ export function App() {
       onCachedView: (cached) => {
         setView(cached);
         setSelectedNode((prev) => prev ?? pickDefaultSelection(cached));
+      },
+      onLiveView: (live) => {
+        setView((prev) =>
+          !prev || prev.current_node_id === 0 || prev.root_path !== live.root_path ? live : prev,
+        );
+        setSelectedNode((prev) =>
+          prev
+            ? (findNodeByKey(live.tree, prev.key) ?? pickDefaultSelection(live))
+            : pickDefaultSelection(live),
+        );
       },
       onProgress: (p) => setProgress(p),
     }).then((fn) => {
@@ -144,11 +222,62 @@ export function App() {
     return () => document.removeEventListener("mousedown", onMouseDown);
   }, [crumbMenuOpen]);
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      searchSeqRef.current += 1;
+      setSearchResults([]);
+      setSearchLoading(false);
+      setSearchOpen(false);
+      return;
+    }
+
+    const seq = ++searchSeqRef.current;
+    setSearchLoading(true);
+    setSearchOpen(true);
+
+    const timer = window.setTimeout(() => {
+      searchNodes(trimmed, 30)
+        .then((items) => {
+          if (searchSeqRef.current === seq) {
+            setSearchResults(items);
+            setSearchLoading(false);
+          }
+        })
+        .catch(() => {
+          if (searchSeqRef.current === seq) {
+            setSearchResults([]);
+            setSearchLoading(false);
+          }
+        });
+    }, 160);
+
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [searchOpen]);
+
   // Keyboard navigation: Escape closes open menus/modals first; Escape / Backspace goes up one directory.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (pendingTrash) {
         if (e.key === "Escape") setPendingTrash(null);
+        return;
+      }
+      if (searchOpen) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setSearchOpen(false);
+        }
         return;
       }
       if (crumbMenuOpen) {
@@ -172,11 +301,6 @@ export function App() {
   async function handleNavigateNode(nodeId: number, depthOverride?: number) {
     const depth = depthOverride ?? maxDepth;
     setCrumbMenuOpen(false);
-    const expanding = view && (
-      findNodeByKey(view.tree, `dir:${nodeId}`)?.aggregated ||
-      view.direct_rows.some((row) => row.node_id === nodeId && row.aggregated)
-    );
-    if (expanding) { setScanning(true); setProgress(null); }
     try {
       const next = await getView(nodeId, depth);
       setView(next);
@@ -184,8 +308,6 @@ export function App() {
       setActiveTab("map");
     } catch (err) {
       showError(err);
-    } finally {
-      if (expanding) setScanning(false);
     }
   }
 
@@ -220,12 +342,69 @@ export function App() {
     }
   }
 
-  async function handleRefreshIncremental() {
+  async function handleSelectSearchResult(item: SearchResult) {
+    setSearchOpen(false);
+    setCrumbMenuOpen(false);
+    if (item.kind === "directory" && item.node_id !== null) {
+      await handleNavigateNode(item.node_id);
+      return;
+    }
+    try {
+      const next = await getView(item.parent_node_id, maxDepth);
+      setView(next);
+      const foundInTree = findNodeByKey(next.tree, item.key);
+      if (foundInTree) {
+        setSelectedNode(foundInTree);
+      } else {
+        const row = next.direct_rows.find((r) => r.key === item.key);
+        setSelectedNode({
+          key: item.key,
+          node_id: item.node_id,
+          name: item.name,
+          path: item.path,
+          kind: item.kind,
+          allocated_bytes: item.allocated_bytes,
+          file_count: row?.file_count ?? (item.kind === "file" ? 1 : 0),
+          dir_count: row?.dir_count ?? 0,
+          mtime_secs: row?.mtime_secs ?? 0,
+          complete: item.complete,
+          children: [],
+        });
+      }
+      setActiveTab("map");
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleCancelScan() {
+    if (!scanning || stopping) return;
+    setStopping(true);
+    try {
+      await cancelScan();
+    } catch (err) {
+      setStopping(false);
+      showError(err);
+    }
+  }
+
+  async function handleRefreshIncremental(overrides?: {
+    includeCloud?: boolean;
+    summarizeSmall?: boolean;
+  }) {
     if (!view || scanning) return;
+    const nextIncludeCloud = overrides?.includeCloud ?? includeCloudRef.current;
+    const nextSummarizeSmall = overrides?.summarizeSmall ?? summarizeSmallRef.current;
     setScanning(true);
+    setStopping(false);
     setProgress(null);
     try {
-      const next = await refreshIncremental(view.current_node_id, maxDepth);
+      const next = await refreshIncremental(
+        view.current_node_id,
+        maxDepth,
+        nextIncludeCloud,
+        nextSummarizeSmall,
+      );
       setView(next);
       setSelectedNode(pickDefaultSelection(next));
       if (next.error_count > 0) {
@@ -237,6 +416,7 @@ export function App() {
       showError(err);
     } finally {
       setScanning(false);
+      setStopping(false);
       setProgress(null);
     }
   }
@@ -244,9 +424,15 @@ export function App() {
   async function handleRefreshFull() {
     if (!view || scanning) return;
     setScanning(true);
+    setStopping(false);
     setProgress(null);
     try {
-      const next = await refreshFull(view.current_node_id, maxDepth);
+      const next = await refreshFull(
+        view.current_node_id,
+        maxDepth,
+        includeCloudRef.current,
+        summarizeSmallRef.current,
+      );
       setView(next);
       setSelectedNode(pickDefaultSelection(next));
       if (next.error_count > 0) {
@@ -258,7 +444,47 @@ export function App() {
       showError(err);
     } finally {
       setScanning(false);
+      setStopping(false);
       setProgress(null);
+    }
+  }
+
+  async function handleToggleSummarizeSmall(nextValue: boolean) {
+    setSummarizeSmall(nextValue);
+    summarizeSmallRef.current = nextValue;
+    writeStoredBool(SUMMARIZE_SMALL_KEY, nextValue);
+    if (view && !scanning) {
+      await handleRefreshIncremental({
+        includeCloud: includeCloudRef.current,
+        summarizeSmall: nextValue,
+      });
+    }
+  }
+
+  async function handleToggleIncludeCloud(nextValue: boolean) {
+    setIncludeCloud(nextValue);
+    includeCloudRef.current = nextValue;
+    writeStoredBool(INCLUDE_CLOUD_KEY, nextValue);
+    if (view && !scanning) {
+      await handleRefreshIncremental({
+        includeCloud: nextValue,
+        summarizeSmall: summarizeSmallRef.current,
+      });
+    }
+  }
+
+  async function handleExpandDirectory(nodeId: number) {
+    if (!view || expandingDir) return;
+    setExpandingDir(true);
+    try {
+      const next = await expandDirectory(nodeId, maxDepth, view.current_node_id);
+      setView(next);
+      const updated = findNodeByKey(next.tree, `dir:${nodeId}`);
+      setSelectedNode(updated ?? pickDefaultSelection(next));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setExpandingDir(false);
     }
   }
 
@@ -280,6 +506,31 @@ export function App() {
     const picked = await pickDirectory(view?.root_path, messages.header.menu.pickFolderTitle);
     if (picked) {
       await loadRoot(picked, maxDepth, false);
+    }
+  }
+
+  async function handleExportHtml() {
+    if (!view || exportingHtml) return;
+    if (!isTauriRuntime()) {
+      showInfo(messages.toast.exportDesktopOnly);
+      return;
+    }
+    setExportingHtml(true);
+    try {
+      const savedPath = await exportOfflineHtml(
+        view.current_node_id,
+        maxDepth,
+        locale,
+        view.current_name || rootTitle,
+      );
+      if (savedPath) {
+        const fileName = savedPath.split(/[\\/]/).pop() || savedPath;
+        showInfo(messages.toast.exportSuccess(fileName, savedPath));
+      }
+    } catch (err) {
+      showError(err);
+    } finally {
+      setExportingHtml(false);
     }
   }
 
@@ -361,17 +612,31 @@ export function App() {
     return fetchedCulprits?.nodeId === activeSelected.node_id ? fetchedCulprits.items : [];
   }, [activeSelected, fetchedCulprits, view]);
 
+  const rootPrefix = useMemo(() => {
+    if (!view) return "";
+    return view.root_path.endsWith("/") ? view.root_path : `${view.root_path}/`;
+  }, [view]);
+
   return (
     <div className="app-shell">
       <TopHeader
         rootName={rootTitle}
         rootPath={view?.root_path ?? messages.header.loadingRootPath}
         scanning={scanning}
+        stopping={stopping}
+        cancelled={Boolean(view?.cancelled)}
         progress={progress}
         lastMode={view?.last_mode ?? "full"}
         lastDurationMs={view?.last_duration_ms ?? 0}
         lastDirtyDirs={view?.last_dirty_dirs ?? 0}
-        onRefreshIncremental={handleRefreshIncremental}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
+        summarizeSmall={summarizeSmall}
+        includeCloud={includeCloud}
+        onToggleSummarizeSmall={handleToggleSummarizeSmall}
+        onToggleIncludeCloud={handleToggleIncludeCloud}
+        onRefreshIncremental={() => handleRefreshIncremental()}
+        onCancelScan={handleCancelScan}
         onRefreshFull={handleRefreshFull}
         onPickFolder={handlePickFolder}
         onScanHome={async () => {
@@ -379,6 +644,8 @@ export function App() {
           loadRoot(home, maxDepth, false);
         }}
         onScanDataVolume={() => loadRoot("/System/Volumes/Data", maxDepth, false)}
+        exportingHtml={exportingHtml}
+        onExportHtml={handleExportHtml}
         onOpenFda={() => openFdaSettings().catch(showError)}
       />
 
@@ -395,9 +662,22 @@ export function App() {
         </div>
       )}
 
+      {infoToast && (
+        <div className="info-toast" role="status" aria-live="polite">
+          <span>{infoToast}</span>
+          <button
+            type="button"
+            onClick={() => setInfoToast(null)}
+            aria-label={messages.toast.close}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {view ? (
         <>
-          <VolumeSummary volume={view.volume} />
+          <VolumeSummary volume={view.volume} onOpenUnlocated={handleOpenErrorsTab} />
 
           <nav className="tab-bar" aria-label={messages.tabs.ariaLabel}>
             <button
@@ -420,8 +700,10 @@ export function App() {
               onClick={handleOpenErrorsTab}
             >
               <span>{messages.tabs.errors}</span>
-              {view.error_count > 0 && (
-                <span className="tab-count">{formatCount(view.error_count, locale)}</span>
+              {view.error_count + (view.excluded_paths?.length ?? 0) > 0 && (
+                <span className="tab-count">
+                  {formatCount(view.error_count + (view.excluded_paths?.length ?? 0), locale)}
+                </span>
               )}
             </button>
           </nav>
@@ -537,6 +819,123 @@ export function App() {
                     </div>
                   </div>
 
+                  <div className="search-wrap" ref={searchWrapRef}>
+                    <svg
+                      className="search-wrap-icon"
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <circle cx="11" cy="11" r="8" />
+                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                    <input
+                      id="global-search"
+                      type="search"
+                      className="global-search-input"
+                      placeholder={messages.toolbar.searchPlaceholder}
+                      aria-label={messages.toolbar.searchAria}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onFocus={() => {
+                        if (searchQuery.trim().length > 0) {
+                          setSearchOpen(true);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setSearchOpen(false);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                    />
+
+                    {searchOpen && (
+                      <div
+                        className="search-dropdown"
+                        role="listbox"
+                        aria-label={messages.toolbar.searchResultsAria}
+                      >
+                        {searchLoading ? (
+                          <div className="search-dropdown-empty">
+                            {messages.toolbar.searchLoading}
+                          </div>
+                        ) : searchResults.length === 0 ? (
+                          <div className="search-dropdown-empty">
+                            {messages.toolbar.searchEmpty}
+                          </div>
+                        ) : (
+                          searchResults.map((item) => {
+                            const displayName = localizeNodeName(
+                              { kind: item.kind, name: item.name, dir_count: 0 },
+                              messages,
+                            );
+                            const relPath =
+                              rootPrefix && item.path.startsWith(rootPrefix)
+                                ? item.path.slice(rootPrefix.length)
+                                : item.path;
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                role="option"
+                                className="search-result-item"
+                                title={item.path}
+                                onClick={() => handleSelectSearchResult(item)}
+                              >
+                                <span className="search-result-kind" aria-hidden="true">
+                                  {item.kind === "directory" ? (
+                                    <svg
+                                      width="14"
+                                      height="14"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.9"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    >
+                                      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+                                    </svg>
+                                  ) : (
+                                    <svg
+                                      width="14"
+                                      height="14"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.9"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    >
+                                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                      <polyline points="14 2 14 8 20 8" />
+                                    </svg>
+                                  )}
+                                </span>
+                                <span className="search-result-text">
+                                  <span className="search-result-name">{displayName}</span>
+                                  <span className="search-result-path">{relPath}</span>
+                                </span>
+                                <span className="search-result-size">
+                                  {formatBytes(item.allocated_bytes)}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="map-controls">
                     <span className="current-dir-stat">
                       {messages.toolbar.currentFolder}{" "}
@@ -560,10 +959,32 @@ export function App() {
                   </div>
                 </div>
 
+                {scanning && (
+                  <div className="scan-progress-bar" role="status" aria-live="polite">
+                    <span className="scan-progress-dot" aria-hidden="true" />
+                    <span className="scan-progress-count">
+                      {stopping
+                        ? messages.header.stopping
+                        : progress
+                          ? messages.toolbar.scanProgressDirs(
+                              formatCount(progress.scanned_dirs, locale),
+                            )
+                          : messages.header.scanning}
+                    </span>
+                    {progress?.current_path && (
+                      <span className="scan-progress-path" title={progress.current_path}>
+                        {progress.current_path}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <TreemapCanvas
                   root={view.tree}
                   maxDepth={maxDepth}
                   selectedKey={activeSelected?.key ?? null}
+                  resolvedTheme={resolvedTheme}
+                  scanning={scanning}
                   onSelect={(node) => setSelectedNode(node)}
                   onDrillDown={(node) => {
                     if (node.node_id !== null) {
@@ -579,12 +1000,14 @@ export function App() {
                   rootPath={view.root_path}
                   culprits={activeCulprits}
                   refreshingDir={refreshingDir}
+                  expandingDir={expandingDir}
                   onDrillDown={(node) => {
                     if (node.node_id !== null) handleNavigateNode(node.node_id);
                   }}
                   onSelectChild={(child) => setSelectedNode(child)}
                   onNavigateCulprit={handleNavigateCulprit}
                   onRefreshDir={handleRefreshDirectory}
+                  onExpandDirectory={handleExpandDirectory}
                   onReveal={(p) => revealPath(p).catch(showError)}
                   onRequestTrash={(node) =>
                     setPendingTrash({
@@ -602,6 +1025,8 @@ export function App() {
             <DiskDetailsView
               directRows={view.direct_rows}
               largestFiles={view.largest_files}
+              ledger={view.ledger}
+              scannedBytes={view.volume.scanned_bytes}
               onDrillDown={(nodeId) => handleNavigateNode(nodeId)}
               onReveal={(p) => revealPath(p).catch(showError)}
               onRequestTrash={(row: DiskRowItem) =>
@@ -617,8 +1042,12 @@ export function App() {
           {activeTab === "errors" && (
             <AccessErrorsView
               errors={errors}
+              excludedPaths={view.excluded_paths ?? []}
+              includeCloud={includeCloud}
+              scanning={scanning}
               onOpenFda={() => openFdaSettings().catch(showError)}
               onRefreshFull={handleRefreshFull}
+              onEnableIncludeCloud={() => handleToggleIncludeCloud(true)}
             />
           )}
         </>

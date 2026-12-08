@@ -4,6 +4,7 @@ import { formatBytes, formatPercent } from "../utils/format";
 
 interface VolumeSummaryProps {
   volume: VolumeSummaryData;
+  onOpenUnlocated?: () => void;
 }
 
 interface Segment {
@@ -13,7 +14,7 @@ interface Segment {
   color: string;
 }
 
-export function VolumeSummary({ volume }: VolumeSummaryProps) {
+export function VolumeSummary({ volume, onOpenUnlocated }: VolumeSummaryProps) {
   const { messages } = useI18n();
   const total = Math.max(volume.total_bytes, 1);
   const segments: Segment[] = [
@@ -47,7 +48,7 @@ export function VolumeSummary({ volume }: VolumeSummaryProps) {
             cy={size / 2}
             r={radius}
             fill="none"
-            stroke="#EDE9E0"
+            stroke="var(--donut-track)"
             strokeWidth={stroke}
           />
           {arcs.map(
@@ -75,14 +76,49 @@ export function VolumeSummary({ volume }: VolumeSummaryProps) {
       </div>
 
       <div className="volume-legend">
-        {segments.map((seg) => (
-          <div className="legend-row" key={seg.key}>
-            <span className="legend-swatch" style={{ backgroundColor: seg.color }} />
-            <span className="legend-name">{seg.label}</span>
-            <span className="legend-bytes">{formatBytes(seg.bytes)}</span>
-            <span className="legend-pct">{formatPercent(seg.bytes, total)}</span>
-          </div>
-        ))}
+        {segments.map((seg) => {
+          if (seg.key === "unlocated" && onOpenUnlocated) {
+            return (
+              <button
+                type="button"
+                className="legend-row legend-row-action"
+                key={seg.key}
+                onClick={onOpenUnlocated}
+                title={messages.volume.viewInaccessible}
+              >
+                <span className="legend-swatch" style={{ backgroundColor: seg.color }} />
+                <span className="legend-name legend-name-action">
+                  <span>{seg.label}</span>
+                  <svg
+                    className="legend-chevron"
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </span>
+                <span className="legend-bytes">{formatBytes(seg.bytes)}</span>
+                <span className="legend-pct">{formatPercent(seg.bytes, total)}</span>
+              </button>
+            );
+          }
+
+          return (
+            <div className="legend-row" key={seg.key}>
+              <span className="legend-swatch" style={{ backgroundColor: seg.color }} />
+              <span className="legend-name">{seg.label}</span>
+              <span className="legend-bytes">{formatBytes(seg.bytes)}</span>
+              <span className="legend-pct">{formatPercent(seg.bytes, total)}</span>
+            </div>
+          );
+        })}
       </div>
     </section>
   );

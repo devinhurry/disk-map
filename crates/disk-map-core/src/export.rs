@@ -1,0 +1,1394 @@
+use crate::model::ViewPayload;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Escape a JSON string so it is completely safe to embed inside a `<script>` tag.
+/// Escapes `<`, `>`, `&`, U+2028, and U+2029 so `</script>` or HTML tags inside
+/// filenames can never terminate the script element or cause XSS.
+fn escape_json_for_script(json: &str) -> String {
+    let mut out = String::with_capacity(json.len() + 64);
+    for ch in json.chars() {
+        match ch {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Escape plain text for HTML element content and attribute values.
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Render a self-contained, zero-dependency offline HTML snapshot of `view`.
+pub fn render_offline_html(view: &ViewPayload, locale: &str) -> String {
+    let is_zh = locale.to_ascii_lowercase().starts_with("zh");
+    let html_lang = if is_zh { "zh-CN" } else { "en" };
+    let notice_text = if is_zh {
+        "离线只读快照"
+    } else {
+        "Offline snapshot (read-only)"
+    };
+    let title_suffix = if is_zh {
+        "Disk Map 离线快照"
+    } else {
+        "Disk Map Offline Snapshot"
+    };
+
+    let exported_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(view.scanned_at_unix);
+
+    let view_json = serde_json::to_string(view).unwrap_or_else(|_| "{}".to_string());
+    let safe_view_json = escape_json_for_script(&view_json);
+
+    let meta_json = serde_json::json!({
+        "locale": html_lang,
+        "exportedAtUnix": exported_at_unix,
+    })
+    .to_string();
+    let safe_meta_json = escape_json_for_script(&meta_json);
+
+    let safe_name = escape_html(&view.current_name);
+    let safe_path = escape_html(&view.current_path);
+    let safe_title = format!("{} — {}", safe_name, title_suffix);
+
+    HTML_TEMPLATE
+        .replace("__HTML_LANG__", html_lang)
+        .replace("__PAGE_TITLE__", &safe_title)
+        .replace("__ROOT_NAME__", &safe_name)
+        .replace("__ROOT_PATH__", &safe_path)
+        .replace("__NOTICE_TEXT__", notice_text)
+        .replace("__VIEW_JSON__", &safe_view_json)
+        .replace("__META_JSON__", &safe_meta_json)
+}
+
+const HTML_TEMPLATE: &str = r##"<!DOCTYPE html>
+<html lang="__HTML_LANG__">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>__PAGE_TITLE__</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f6f8;
+      --surface: #ffffff;
+      --surface-alt: #f0f2f5;
+      --border: #dfe3ea;
+      --text: #141820;
+      --text-muted: #5a6475;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.12);
+      --badge-bg: #fef3c7;
+      --badge-text: #92400e;
+      --badge-border: #fde68a;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+      --tooltip-bg: rgba(17, 24, 39, 0.94);
+      --tooltip-text: #f9fafb;
+      --c-scanned: #3b82f6;
+      --c-unlocated: #f59e0b;
+      --c-system: #8b5cf6;
+      --c-reserved: #64748b;
+      --c-available: #10b981;
+      --radius: 12px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1116;
+        --surface: #171a21;
+        --surface-alt: #1f242e;
+        --border: #2b3240;
+        --text: #edf1f7;
+        --text-muted: #98a2b3;
+        --accent: #60a5fa;
+        --accent-soft: rgba(96, 165, 250, 0.16);
+        --badge-bg: rgba(245, 158, 11, 0.16);
+        --badge-text: #fcd34d;
+        --badge-border: rgba(245, 158, 11, 0.35);
+        --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+        --tooltip-bg: rgba(15, 17, 22, 0.96);
+        --tooltip-text: #f3f4f6;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 16px 20px 20px;
+      gap: 14px;
+    }
+
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      box-shadow: var(--shadow);
+    }
+
+    .header-main {
+      min-width: 0;
+      flex: 1 1 320px;
+    }
+
+    .header-title-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .header-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    .readonly-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--badge-bg);
+      color: var(--badge-text);
+      border: 1px solid var(--badge-border);
+    }
+
+    .header-path {
+      margin-top: 4px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      word-break: break-all;
+    }
+
+    .header-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .header-meta-item strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .volume-card {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 18px;
+    }
+
+    .donut-wrap {
+      position: relative;
+      width: 96px;
+      height: 96px;
+      flex-shrink: 0;
+    }
+
+    .donut-wrap svg {
+      width: 100%;
+      height: 100%;
+      transform: rotate(-90deg);
+    }
+
+    .donut-center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      pointer-events: none;
+    }
+
+    .donut-total {
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.15;
+    }
+
+    .donut-sub {
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .volume-legend {
+      flex: 1 1 360px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 8px 16px;
+    }
+
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .legend-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+
+    .legend-label {
+      color: var(--text-muted);
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .legend-val {
+      margin-left: auto;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 340px;
+      gap: 14px;
+      flex: 1 1 520px;
+      min-height: 520px;
+    }
+
+    @media (max-width: 980px) {
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .treemap-panel, .inspector-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-alt);
+      flex-wrap: wrap;
+    }
+
+    .breadcrumbs {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .crumb-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .crumb-btn:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .crumb-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 650;
+    }
+
+    .crumb-sep {
+      color: var(--text-muted);
+      user-select: none;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+
+    .btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .hint-bar {
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 6px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .status-toast {
+      color: var(--accent);
+      font-weight: 500;
+    }
+
+    .canvas-host {
+      position: relative;
+      flex: 1;
+      min-height: 440px;
+      width: 100%;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+
+    .inspector-header {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-alt);
+      font-weight: 650;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .inspector-body {
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      flex: 1;
+    }
+
+    .sel-name {
+      font-size: 15px;
+      font-weight: 650;
+      word-break: break-word;
+    }
+
+    .kind-pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .sel-path {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      word-break: break-all;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .stat-box {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+
+    .stat-label {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .stat-value {
+      font-size: 14px;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+      margin-top: 2px;
+    }
+
+    .children-heading {
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    .child-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .child-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      font: inherit;
+      width: 100%;
+    }
+
+    .child-row:hover {
+      background: var(--surface-alt);
+      border-color: var(--border);
+    }
+
+    .child-row.selected {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+
+    .child-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+    }
+
+    .child-size {
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .tooltip {
+      position: fixed;
+      z-index: 1000;
+      pointer-events: none;
+      max-width: 340px;
+      background: var(--tooltip-bg);
+      color: var(--tooltip-text);
+      padding: 8px 11px;
+      border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      font-size: 12px;
+      display: none;
+    }
+
+    .tooltip-title {
+      font-weight: 650;
+      word-break: break-word;
+    }
+
+    .tooltip-meta {
+      margin-top: 3px;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.9;
+    }
+
+    .tooltip-path {
+      margin-top: 4px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      opacity: 0.72;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-main">
+        <div class="header-title-row">
+          <h1 class="header-title" id="root-name">__ROOT_NAME__</h1>
+          <span class="readonly-badge" id="readonly-badge">__NOTICE_TEXT__</span>
+        </div>
+        <div class="header-path" id="root-path">__ROOT_PATH__</div>
+      </div>
+      <div class="header-meta" id="header-meta"></div>
+    </header>
+
+    <section class="volume-card" aria-label="Volume Summary">
+      <div class="donut-wrap">
+        <svg viewBox="0 0 120 120" id="volume-donut"></svg>
+        <div class="donut-center">
+          <div class="donut-total" id="donut-total">-</div>
+          <div class="donut-sub" id="donut-sub">-</div>
+        </div>
+      </div>
+      <div class="volume-legend" id="volume-legend"></div>
+    </section>
+
+    <main class="workspace">
+      <section class="treemap-panel">
+        <div class="toolbar">
+          <nav class="breadcrumbs" id="breadcrumbs"></nav>
+          <div class="toolbar-actions">
+            <button type="button" class="btn" id="btn-up"></button>
+            <button type="button" class="btn" id="btn-reset"></button>
+          </div>
+        </div>
+        <div class="hint-bar">
+          <span id="hint-text"></span>
+          <span class="status-toast" id="status-toast"></span>
+        </div>
+        <div class="canvas-host" id="canvas-host">
+          <canvas id="treemap-canvas"></canvas>
+        </div>
+      </section>
+
+      <aside class="inspector-panel">
+        <div class="inspector-header">
+          <span id="inspector-title"></span>
+          <span class="kind-pill" id="inspector-kind"></span>
+        </div>
+        <div class="inspector-body" id="inspector-body"></div>
+      </aside>
+    </main>
+  </div>
+
+  <div class="tooltip" id="tooltip"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const VIEW = __VIEW_JSON__;
+      const META = __META_JSON__;
+      const isZh = String(META.locale || "").toLowerCase().startsWith("zh");
+
+      const I18N = isZh
+        ? {
+            exportedAt: "导出时间",
+            scannedAt: "扫描时间",
+            currentSize: "当前大小",
+            volumeTotal: "总容量",
+            scanned: "已扫描",
+            unlocated: "未定位/受限",
+            systemOther: "系统与其他",
+            systemReserved: "系统保留",
+            available: "可用空间",
+            purgeable: "可清除",
+            up: "返回上级",
+            reset: "回到导出根",
+            hint: "单击选中查看详情，双击文件夹在已导出层级内下钻",
+            noDeeper: "该项没有更深层的已导出数据",
+            inspector: "详情面板",
+            kindDir: "文件夹",
+            kindFile: "文件",
+            kindSummary: "汇总项",
+            allocated: "占用空间",
+            share: "当前占比",
+            files: "文件数",
+            dirs: "文件夹数",
+            modified: "修改时间",
+            childrenTitle: "子项列表（点击选中 / 双击下钻）",
+            emptyChildren: "无更深层已导出子项",
+            copyPath: "复制路径",
+            copied: "已复制",
+            drillIn: "进入此目录",
+            emptyCanvas: "当前目录无可视化占用数据",
+            doubleClickTip: "双击可下钻",
+          }
+        : {
+            exportedAt: "Exported",
+            scannedAt: "Scanned",
+            currentSize: "Current size",
+            volumeTotal: "Capacity",
+            scanned: "Scanned",
+            unlocated: "Unlocated",
+            systemOther: "System & Other",
+            systemReserved: "System Reserved",
+            available: "Available",
+            purgeable: "Purgeable",
+            up: "Up",
+            reset: "Reset Root",
+            hint: "Click to inspect, double-click a folder to drill down within exported levels",
+            noDeeper: "No deeper exported levels for this item",
+            inspector: "Inspector",
+            kindDir: "Folder",
+            kindFile: "File",
+            kindSummary: "Summary",
+            allocated: "Allocated",
+            share: "Share",
+            files: "Files",
+            dirs: "Folders",
+            modified: "Modified",
+            childrenTitle: "Children (click to select / double-click to drill in)",
+            emptyChildren: "No deeper exported children",
+            copyPath: "Copy Path",
+            copied: "Copied",
+            drillIn: "Drill In",
+            emptyCanvas: "No allocated items to display",
+            doubleClickTip: "Double-click to drill in",
+          };
+
+      function fmtBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+        const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+        let v = bytes;
+        let idx = 0;
+        while (v >= 1000 && idx < units.length - 1) {
+          v /= 1000;
+          idx++;
+        }
+        const digits = idx === 0 ? 0 : v >= 100 ? 0 : v >= 10 ? 1 : 2;
+        return v.toFixed(digits) + " " + units[idx];
+      }
+
+      function fmtPct(part, total) {
+        if (!total || total <= 0) return "0%";
+        const p = (part / total) * 100;
+        if (p >= 10) return p.toFixed(1) + "%";
+        if (p >= 0.1) return p.toFixed(2) + "%";
+        return "<0.1%";
+      }
+
+      function fmtTime(unixSecs) {
+        if (!unixSecs || unixSecs <= 0) return "-";
+        try {
+          return new Date(unixSecs * 1000).toLocaleString(isZh ? "zh-CN" : "en-US");
+        } catch (_) {
+          return String(unixSecs);
+        }
+      }
+
+      function kindLabel(kind) {
+        if (kind === "directory") return I18N.kindDir;
+        if (kind === "file") return I18N.kindFile;
+        return I18N.kindSummary;
+      }
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      // Header metadata
+      const headerMeta = document.getElementById("header-meta");
+      function addMeta(label, value) {
+        const wrap = el("div", "header-meta-item");
+        wrap.appendChild(document.createTextNode(label + ": "));
+        wrap.appendChild(el("strong", "", value));
+        headerMeta.appendChild(wrap);
+      }
+      addMeta(I18N.currentSize, fmtBytes(VIEW.current_allocated_bytes || 0));
+      addMeta(I18N.exportedAt, fmtTime(META.exportedAtUnix));
+      addMeta(I18N.scannedAt, fmtTime(VIEW.scanned_at_unix));
+
+      document.getElementById("btn-up").textContent = I18N.up;
+      document.getElementById("btn-reset").textContent = I18N.reset;
+      document.getElementById("hint-text").textContent = I18N.hint;
+      document.getElementById("inspector-title").textContent = I18N.inspector;
+
+      // Volume donut + legend
+      function renderVolume() {
+        const vol = VIEW.volume || {};
+        const total = Math.max(vol.total_bytes || 0, 1);
+        const segments = [
+          { label: I18N.scanned, value: vol.scanned_bytes || 0, color: "var(--c-scanned)" },
+          { label: I18N.unlocated, value: vol.unlocated_bytes || 0, color: "var(--c-unlocated)" },
+          { label: I18N.systemOther, value: vol.system_and_other_bytes || 0, color: "var(--c-system)" },
+          { label: I18N.systemReserved, value: vol.system_reserved_bytes || 0, color: "var(--c-reserved)" },
+          { label: I18N.available, value: vol.available_bytes || 0, color: "var(--c-available)" },
+        ];
+
+        const svg = document.getElementById("volume-donut");
+        while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+        const r = 46;
+        const circ = 2 * Math.PI * r;
+        const bgCircle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        bgCircle.setAttribute("cx", "60");
+        bgCircle.setAttribute("cy", "60");
+        bgCircle.setAttribute("r", String(r));
+        bgCircle.setAttribute("fill", "none");
+        bgCircle.setAttribute("stroke", "var(--border)");
+        bgCircle.setAttribute("stroke-width", "14");
+        svg.appendChild(bgCircle);
+
+        let offset = 0;
+        for (const seg of segments) {
+          if (seg.value <= 0) continue;
+          const frac = Math.min(1, seg.value / total);
+          const len = frac * circ;
+          const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+          circle.setAttribute("cx", "60");
+          circle.setAttribute("cy", "60");
+          circle.setAttribute("r", String(r));
+          circle.setAttribute("fill", "none");
+          circle.setAttribute("stroke", seg.color);
+          circle.setAttribute("stroke-width", "14");
+          circle.setAttribute("stroke-dasharray", len.toFixed(2) + " " + circ.toFixed(2));
+          circle.setAttribute("stroke-dashoffset", (-offset).toFixed(2));
+          svg.appendChild(circle);
+          offset += len;
+        }
+
+        document.getElementById("donut-total").textContent = fmtBytes(vol.total_bytes || 0);
+        document.getElementById("donut-sub").textContent = vol.volume_mount || I18N.volumeTotal;
+
+        const legend = document.getElementById("volume-legend");
+        while (legend.firstChild) legend.removeChild(legend.firstChild);
+        for (const seg of segments) {
+          const item = el("div", "legend-item");
+          const dot = el("span", "legend-dot");
+          dot.style.background = seg.color;
+          item.appendChild(dot);
+          item.appendChild(el("span", "legend-label", seg.label));
+          item.appendChild(
+            el("span", "legend-val", fmtBytes(seg.value) + " (" + fmtPct(seg.value, total) + ")")
+          );
+          legend.appendChild(item);
+        }
+        if ((vol.purgeable_bytes || 0) > 0) {
+          const item = el("div", "legend-item");
+          const dot = el("span", "legend-dot");
+          dot.style.background = "var(--border)";
+          item.appendChild(dot);
+          item.appendChild(el("span", "legend-label", I18N.purgeable));
+          item.appendChild(el("span", "legend-val", fmtBytes(vol.purgeable_bytes)));
+          legend.appendChild(item);
+        }
+      }
+      renderVolume();
+
+      // Navigation & selection state
+      let navStack = [VIEW.tree];
+      let selectedNode = VIEW.tree;
+      let hoveredNode = null;
+      let hitRects = [];
+      let statusTimer = null;
+
+      function showToast(msg) {
+        const toast = document.getElementById("status-toast");
+        toast.textContent = msg;
+        if (statusTimer) clearTimeout(statusTimer);
+        statusTimer = setTimeout(function () {
+          toast.textContent = "";
+        }, 2400);
+      }
+
+      function currentRoot() {
+        return navStack[navStack.length - 1];
+      }
+
+      function findPathInSubtree(root, targetKey) {
+        if (root.key === targetKey) return [root];
+        const children = root.children || [];
+        for (let i = 0; i < children.length; i++) {
+          const sub = findPathInSubtree(children[i], targetKey);
+          if (sub) return [root].concat(sub);
+        }
+        return null;
+      }
+
+      function drillInto(node) {
+        if (!node || !node.children || node.children.length === 0) {
+          showToast(I18N.noDeeper);
+          return;
+        }
+        const cur = currentRoot();
+        if (node.key === cur.key) return;
+        const relPath = findPathInSubtree(cur, node.key);
+        if (relPath && relPath.length > 1) {
+          navStack = navStack.concat(relPath.slice(1));
+        } else {
+          navStack.push(node);
+        }
+        selectedNode = node;
+        hoveredNode = null;
+        renderAll();
+      }
+
+      function navigateToIndex(idx) {
+        if (idx < 0 || idx >= navStack.length) return;
+        navStack = navStack.slice(0, idx + 1);
+        selectedNode = currentRoot();
+        hoveredNode = null;
+        renderAll();
+      }
+
+      document.getElementById("btn-up").addEventListener("click", function () {
+        if (navStack.length > 1) navigateToIndex(navStack.length - 2);
+      });
+
+      document.getElementById("btn-reset").addEventListener("click", function () {
+        if (navStack.length > 1) navigateToIndex(0);
+      });
+
+      window.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && navStack.length > 1) {
+          navigateToIndex(navStack.length - 2);
+        }
+      });
+
+      function renderBreadcrumbs() {
+        const container = document.getElementById("breadcrumbs");
+        while (container.firstChild) container.removeChild(container.firstChild);
+        navStack.forEach(function (node, idx) {
+          if (idx > 0) {
+            container.appendChild(el("span", "crumb-sep", "/"));
+          }
+          const btn = el(
+            "button",
+            "crumb-btn" + (idx === navStack.length - 1 ? " active" : ""),
+            node.name || "/"
+          );
+          btn.type = "button";
+          btn.title = node.path || node.name || "";
+          btn.addEventListener("click", function () {
+            navigateToIndex(idx);
+          });
+          container.appendChild(btn);
+        });
+        document.getElementById("btn-up").disabled = navStack.length <= 1;
+        document.getElementById("btn-reset").disabled = navStack.length <= 1;
+      }
+
+      function renderInspector() {
+        const node = selectedNode || currentRoot();
+        const root = currentRoot();
+        document.getElementById("inspector-kind").textContent = kindLabel(node.kind);
+
+        const body = document.getElementById("inspector-body");
+        while (body.firstChild) body.removeChild(body.firstChild);
+
+        body.appendChild(el("div", "sel-name", node.name || "/"));
+        body.appendChild(el("div", "sel-path", node.path || ""));
+
+        const actionRow = el("div", "toolbar-actions");
+        const copyBtn = el("button", "btn", I18N.copyPath);
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(node.path || "").then(function () {
+              showToast(I18N.copied);
+            });
+          }
+        });
+        actionRow.appendChild(copyBtn);
+
+        if (node.key !== root.key && node.children && node.children.length > 0) {
+          const drillBtn = el("button", "btn", I18N.drillIn);
+          drillBtn.type = "button";
+          drillBtn.addEventListener("click", function () {
+            drillInto(node);
+          });
+          actionRow.appendChild(drillBtn);
+        }
+        body.appendChild(actionRow);
+
+        const grid = el("div", "stats-grid");
+        function addStat(label, value) {
+          const box = el("div", "stat-box");
+          box.appendChild(el("div", "stat-label", label));
+          box.appendChild(el("div", "stat-value", value));
+          grid.appendChild(box);
+        }
+        addStat(I18N.allocated, fmtBytes(node.allocated_bytes || 0));
+        addStat(I18N.share, fmtPct(node.allocated_bytes || 0, root.allocated_bytes || 0));
+        addStat(I18N.files, (node.file_count || 0).toLocaleString());
+        addStat(I18N.dirs, (node.dir_count || 0).toLocaleString());
+        body.appendChild(grid);
+
+        if (node.mtime_secs) {
+          const mBox = el("div", "stat-box");
+          mBox.appendChild(el("div", "stat-label", I18N.modified));
+          mBox.appendChild(el("div", "stat-value", fmtTime(node.mtime_secs)));
+          body.appendChild(mBox);
+        }
+
+        const children = (node.children || []).slice().sort(function (a, b) {
+          return (b.allocated_bytes || 0) - (a.allocated_bytes || 0);
+        });
+        body.appendChild(el("div", "children-heading", I18N.childrenTitle));
+
+        if (children.length === 0) {
+          body.appendChild(el("div", "stat-label", I18N.emptyChildren));
+        } else {
+          const list = el("div", "child-list");
+          children.slice(0, 60).forEach(function (child) {
+            const row = el(
+              "button",
+              "child-row" + (selectedNode && selectedNode.key === child.key ? " selected" : "")
+            );
+            row.type = "button";
+            row.appendChild(el("span", "child-name", child.name));
+            row.appendChild(el("span", "child-size", fmtBytes(child.allocated_bytes || 0)));
+            row.addEventListener("click", function () {
+              selectedNode = child;
+              renderInspector();
+              drawTreemap();
+            });
+            row.addEventListener("dblclick", function () {
+              drillInto(child);
+            });
+            list.appendChild(row);
+          });
+          body.appendChild(list);
+        }
+      }
+
+      // Squarified treemap layout
+      function squarify(items, x, y, w, h) {
+        const result = [];
+        const valid = items
+          .filter(function (it) { return (it.allocated_bytes || 0) > 0; })
+          .slice()
+          .sort(function (a, b) { return b.allocated_bytes - a.allocated_bytes; });
+        if (valid.length === 0 || w <= 0 || h <= 0) return result;
+
+        let totalVal = 0;
+        for (let i = 0; i < valid.length; i++) totalVal += valid[i].allocated_bytes;
+        if (totalVal <= 0) return result;
+
+        const scale = (w * h) / totalVal;
+        const areas = valid.map(function (it) { return it.allocated_bytes * scale; });
+
+        let rx = x;
+        let ry = y;
+        let rw = w;
+        let rh = h;
+        let idx = 0;
+
+        function worstRatio(rowAreas, sideLen) {
+          if (rowAreas.length === 0 || sideLen <= 0) return Infinity;
+          let sum = 0;
+          let maxA = 0;
+          let minA = Infinity;
+          for (let i = 0; i < rowAreas.length; i++) {
+            const a = rowAreas[i];
+            sum += a;
+            if (a > maxA) maxA = a;
+            if (a < minA) minA = a;
+          }
+          if (minA <= 0 || sum <= 0) return Infinity;
+          const s2 = sideLen * sideLen;
+          const sum2 = sum * sum;
+          return Math.max((s2 * maxA) / sum2, sum2 / (s2 * minA));
+        }
+
+        while (idx < valid.length && rw > 0.5 && rh > 0.5) {
+          const horizontal = rw >= rh;
+          const shortSide = horizontal ? rh : rw;
+          const rowItems = [valid[idx]];
+          const rowAreas = [areas[idx]];
+          idx++;
+
+          let best = worstRatio(rowAreas, shortSide);
+          while (idx < valid.length) {
+            rowAreas.push(areas[idx]);
+            const candidate = worstRatio(rowAreas, shortSide);
+            if (candidate <= best) {
+              rowItems.push(valid[idx]);
+              best = candidate;
+              idx++;
+            } else {
+              rowAreas.pop();
+              break;
+            }
+          }
+
+          let rowSum = 0;
+          for (let i = 0; i < rowAreas.length; i++) rowSum += rowAreas[i];
+          const stripThickness = rowSum / shortSide;
+
+          if (horizontal) {
+            let cy = ry;
+            for (let i = 0; i < rowItems.length; i++) {
+              const itemH = stripThickness > 0 ? rowAreas[i] / stripThickness : 0;
+              result.push({ node: rowItems[i], x: rx, y: cy, w: stripThickness, h: itemH });
+              cy += itemH;
+            }
+            rx += stripThickness;
+            rw = Math.max(0, rw - stripThickness);
+          } else {
+            let cx = rx;
+            for (let i = 0; i < rowItems.length; i++) {
+              const itemW = stripThickness > 0 ? rowAreas[i] / stripThickness : 0;
+              result.push({ node: rowItems[i], x: cx, y: ry, w: itemW, h: stripThickness });
+              cx += itemW;
+            }
+            ry += stripThickness;
+            rh = Math.max(0, rh - stripThickness);
+          }
+        }
+
+        return result;
+      }
+
+      const HUES = [214, 162, 34, 266, 346, 192, 134, 20, 290, 48];
+      const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+
+      function tileColors(node, hueIndex, depth, isDark) {
+        if (node.kind === "summary") {
+          return isDark
+            ? { fill: "#282e3a", header: "#323a49", border: "#444e61", text: "#d0d7e2" }
+            : { fill: "#e6e9ef", header: "#dadfe8", border: "#c5ccd8", text: "#334155" };
+        }
+        const hue = HUES[hueIndex % HUES.length];
+        if (node.kind === "file") {
+          const sat = isDark ? 48 : 66;
+          const light = isDark ? Math.max(24, 34 - depth * 2) : Math.min(82, 70 + depth * 2);
+          return {
+            fill: "hsl(" + hue + ", " + sat + "%, " + light + "%)",
+            header: "hsl(" + hue + ", " + sat + "%, " + (isDark ? light + 6 : light - 8) + "%)",
+            border: isDark ? "rgba(15,17,22,0.75)" : "rgba(255,255,255,0.85)",
+            text: isDark ? "#f3f6fb" : "#111827",
+          };
+        }
+        const sat = isDark ? 36 : 52;
+        const light = isDark ? Math.max(18, 25 - depth * 2) : Math.min(92, 84 + depth * 2);
+        const headerLight = isDark ? Math.min(36, light + 8) : Math.max(66, light - 11);
+        return {
+          fill: "hsl(" + hue + ", " + sat + "%, " + light + "%)",
+          header: "hsl(" + hue + ", " + (sat + 6) + "%, " + headerLight + "%)",
+          border: isDark ? "rgba(12,15,20,0.85)" : "rgba(255,255,255,0.92)",
+          text: isDark ? "#edf2f7" : "#0f172a",
+        };
+      }
+
+      const canvas = document.getElementById("treemap-canvas");
+      const canvasHost = document.getElementById("canvas-host");
+      const ctx = canvas.getContext("2d");
+
+      function truncateText(text, maxWidth) {
+        if (maxWidth <= 8) return "";
+        if (ctx.measureText(text).width <= maxWidth) return text;
+        let lo = 0;
+        let hi = text.length;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (ctx.measureText(text.slice(0, mid) + "…").width <= maxWidth) {
+            lo = mid;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        return lo > 0 ? text.slice(0, lo) + "…" : "";
+      }
+
+      function drawTreemap() {
+        const rect = canvasHost.getBoundingClientRect();
+        const width = Math.max(200, Math.floor(rect.width));
+        const height = Math.max(240, Math.floor(rect.height));
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const isDark = darkMedia.matches;
+        ctx.fillStyle = isDark ? "#11141b" : "#eef1f6";
+        ctx.fillRect(0, 0, width, height);
+
+        hitRects = [];
+        const root = currentRoot();
+        const topChildren = root.children || [];
+        if (topChildren.length === 0) {
+          ctx.fillStyle = isDark ? "#98a2b3" : "#5a6475";
+          ctx.font = "13px -apple-system, BlinkMacSystemFont, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(I18N.emptyCanvas, width / 2, height / 2);
+          return;
+        }
+
+        const pad = 4;
+        function renderLevel(items, x, y, w, h, depth, branchHue) {
+          const placed = squarify(items, x, y, w, h);
+          for (let i = 0; i < placed.length; i++) {
+            const p = placed[i];
+            if (p.w < 1.5 || p.h < 1.5) continue;
+            const hueIdx = depth === 0 ? i : branchHue;
+            const colors = tileColors(p.node, hueIdx, depth, isDark);
+            const hasChildren =
+              p.node.kind === "directory" &&
+              p.node.children &&
+              p.node.children.length > 0;
+            const headerH = 19;
+            const canNest = hasChildren && p.w >= 54 && p.h >= headerH + 26 && depth < 4;
+
+            ctx.fillStyle = colors.fill;
+            ctx.fillRect(p.x, p.y, p.w, p.h);
+
+            if (canNest) {
+              ctx.fillStyle = colors.header;
+              ctx.fillRect(p.x, p.y, p.w, headerH);
+            }
+
+            ctx.strokeStyle = colors.border;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(p.x + 0.5, p.y + 0.5, Math.max(0, p.w - 1), Math.max(0, p.h - 1));
+
+            hitRects.push({
+              node: p.node,
+              x: p.x,
+              y: p.y,
+              w: p.w,
+              h: p.h,
+            });
+
+            if (p.w >= 38 && p.h >= 18) {
+              ctx.save();
+              ctx.fillStyle = colors.text;
+              ctx.font =
+                (canNest ? "600 11px " : "500 11px ") +
+                "-apple-system, BlinkMacSystemFont, sans-serif";
+              ctx.textAlign = "left";
+              ctx.textBaseline = "top";
+              const label = p.node.name + (p.w >= 110 ? " · " + fmtBytes(p.node.allocated_bytes) : "");
+              const clipped = truncateText(label, p.w - 10);
+              if (clipped) {
+                ctx.fillText(clipped, p.x + 5, p.y + (canNest ? 3 : 4));
+              }
+              ctx.restore();
+            }
+
+            if (canNest) {
+              const innerPad = 3;
+              renderLevel(
+                p.node.children,
+                p.x + innerPad,
+                p.y + headerH + innerPad,
+                p.w - innerPad * 2,
+                p.h - headerH - innerPad * 2,
+                depth + 1,
+                hueIdx
+              );
+            }
+          }
+        }
+
+        renderLevel(topChildren, pad, pad, width - pad * 2, height - pad * 2, 0, 0);
+
+        // Draw selection & hover overlays
+        function drawHighlight(target, stroke, lineWidth) {
+          if (!target) return;
+          for (let i = hitRects.length - 1; i >= 0; i--) {
+            if (hitRects[i].node.key === target.key) {
+              const r = hitRects[i];
+              ctx.save();
+              ctx.strokeStyle = stroke;
+              ctx.lineWidth = lineWidth;
+              ctx.strokeRect(r.x + 1, r.y + 1, Math.max(0, r.w - 2), Math.max(0, r.h - 2));
+              ctx.restore();
+              break;
+            }
+          }
+        }
+
+        drawHighlight(selectedNode, isDark ? "#60a5fa" : "#2563eb", 2.5);
+        if (hoveredNode && (!selectedNode || hoveredNode.key !== selectedNode.key)) {
+          drawHighlight(hoveredNode, isDark ? "#f8fafc" : "#0f172a", 1.75);
+        }
+      }
+
+      function hitTest(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        for (let i = hitRects.length - 1; i >= 0; i--) {
+          const r = hitRects[i];
+          if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
+            return r.node;
+          }
+        }
+        return null;
+      }
+
+      const tooltip = document.getElementById("tooltip");
+      function showTooltip(node, clientX, clientY) {
+        if (!node) {
+          tooltip.style.display = "none";
+          return;
+        }
+        while (tooltip.firstChild) tooltip.removeChild(tooltip.firstChild);
+        const rootBytes = currentRoot().allocated_bytes || 0;
+        tooltip.appendChild(el("div", "tooltip-title", node.name));
+        let metaText =
+          kindLabel(node.kind) +
+          " · " +
+          fmtBytes(node.allocated_bytes || 0) +
+          " (" +
+          fmtPct(node.allocated_bytes || 0, rootBytes) +
+          ")";
+        if (node.children && node.children.length > 0) {
+          metaText += " · " + I18N.doubleClickTip;
+        }
+        tooltip.appendChild(el("div", "tooltip-meta", metaText));
+        if (node.path) {
+          tooltip.appendChild(el("div", "tooltip-path", node.path));
+        }
+
+        tooltip.style.display = "block";
+        const tw = tooltip.offsetWidth;
+        const th = tooltip.offsetHeight;
+        const left = Math.min(window.innerWidth - tw - 12, clientX + 14);
+        const top = Math.min(window.innerHeight - th - 12, clientY + 14);
+        tooltip.style.left = Math.max(8, left) + "px";
+        tooltip.style.top = Math.max(8, top) + "px";
+      }
+
+      canvas.addEventListener("mousemove", function (ev) {
+        const hit = hitTest(ev.clientX, ev.clientY);
+        if (hit !== hoveredNode) {
+          hoveredNode = hit;
+          drawTreemap();
+        }
+        showTooltip(hit, ev.clientX, ev.clientY);
+      });
+
+      canvas.addEventListener("mouseleave", function () {
+        if (hoveredNode !== null) {
+          hoveredNode = null;
+          drawTreemap();
+        }
+        tooltip.style.display = "none";
+      });
+
+      canvas.addEventListener("click", function (ev) {
+        const hit = hitTest(ev.clientX, ev.clientY);
+        if (hit) {
+          selectedNode = hit;
+          renderInspector();
+          drawTreemap();
+        }
+      });
+
+      canvas.addEventListener("dblclick", function (ev) {
+        const hit = hitTest(ev.clientX, ev.clientY);
+        if (hit) {
+          drillInto(hit);
+        }
+      });
+
+      function renderAll() {
+        renderBreadcrumbs();
+        renderInspector();
+        drawTreemap();
+      }
+
+      if (typeof ResizeObserver !== "undefined") {
+        new ResizeObserver(function () {
+          drawTreemap();
+        }).observe(canvasHost);
+      } else {
+        window.addEventListener("resize", drawTreemap);
+      }
+
+      if (darkMedia.addEventListener) {
+        darkMedia.addEventListener("change", drawTreemap);
+      }
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
+"##;
