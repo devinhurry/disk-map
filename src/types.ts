@@ -1,0 +1,102 @@
+export type ScanMode = "full" | "incremental" | "subtree_refresh";
+
+export type TreeItemKind = "directory" | "file" | "summary";
+
+export interface BreadcrumbItem {
+  id: number;
+  name: string;
+  path: string;
+}
+
+export interface VolumeSummary {
+  volume_mount: string;
+  total_bytes: number;
+  scanned_bytes: number;
+  unlocated_bytes: number;
+  system_and_other_bytes: number;
+  system_reserved_bytes: number;
+  available_bytes: number;
+  purgeable_bytes: number;
+}
+
+export interface TreemapNodeView {
+  key: string;
+  node_id: number | null;
+  name: string;
+  folded_segments?: string[];
+  path: string;
+  kind: TreeItemKind;
+  allocated_bytes: number;
+  file_count: number;
+  dir_count: number;
+  mtime_secs: number;
+  complete: boolean;
+  children: TreemapNodeView[];
+}
+
+export interface DeepCulprit {
+  key: string;
+  node_id: number | null;
+  parent_node_id: number;
+  name: string;
+  relative_path: string;
+  path: string;
+  kind: TreeItemKind;
+  allocated_bytes: number;
+  share_pct: number;
+  file_count: number;
+}
+
+export interface DiskRowItem {
+  key: string;
+  node_id: number | null;
+  name: string;
+  path: string;
+  kind: TreeItemKind;
+  allocated_bytes: number;
+  share_pct: number;
+  file_count: number;
+  dir_count: number;
+  mtime_secs: number;
+  complete: boolean;
+}
+
+export interface AccessError {
+  path: string;
+  reason: string;
+  detail: string;
+}
+
+export interface ScanProgress {
+  mode: ScanMode;
+  scanned_dirs: number;
+  scanned_files: number;
+  scanned_bytes: number;
+  errors: number;
+  current_path: string;
+}
+
+export interface ViewPayload {
+  root_path: string;
+  current_node_id: number;
+  current_path: string;
+  current_name: string;
+  current_allocated_bytes: number;
+  current_file_count: number;
+  current_dir_count: number;
+  current_mtime_secs: number;
+  current_complete: boolean;
+  breadcrumbs: BreadcrumbItem[];
+  volume: VolumeSummary;
+  tree: TreemapNodeView;
+  direct_rows: DiskRowItem[];
+  largest_files: DiskRowItem[];
+  deep_culprits: DeepCulprit[];
+  error_count: number;
+  last_mode: ScanMode;
+  last_duration_ms: number;
+  last_dirty_dirs: number;
+  scanned_at_unix: number;
+  total_dirs: number;
+  total_files: number;
+}
