@@ -14,6 +14,22 @@ export interface LayoutBox {
   colorIndex: number;
   headerHeight: number;
   isContainer: boolean;
+  isUmbrella: boolean;
+}
+
+const PALETTE_COUNT = 8;
+
+/**
+ * Deterministic 32-bit FNV-1a hash so folder branch colors stay stable
+ * across refreshes and drill-downs.
+ */
+export function hashName(name: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < name.length; i += 1) {
+    hash ^= name.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
 }
 
 interface WeightedItem {
@@ -135,6 +151,7 @@ export function buildNestedTreemapLayout(
   const gap = 3;
   const isAuto = maxDepth === 0;
   const effectiveMaxDepth = isAuto ? 6 : maxDepth;
+  const totalCanvasArea = bounds.w * bounds.h;
 
   function recurse(
     children: TreemapNodeView[],
@@ -147,8 +164,9 @@ export function buildNestedTreemapLayout(
     }
 
     const placed = squarifyLevel(children, area);
-    placed.forEach((entry, idx) => {
-      const colorIndex = parentColorIndex === null ? idx : parentColorIndex;
+    let prevSiblingColor: number | null = null;
+
+    placed.forEach((entry) => {
       const inset = depth === 1 ? gap / 2 : depth <= 2 ? 1.5 : 1;
       const rect: Rect = {
         x: entry.rect.x + inset,
@@ -163,6 +181,25 @@ export function buildNestedTreemapLayout(
         entry.node.kind === "directory" &&
         entry.node.children.length > 0 &&
         canExpandContainer(rect, depth, isAuto);
+
+      const isUmbrella =
+        depth === 1 &&
+        hasNestedChildren &&
+        totalCanvasArea > 0 &&
+        rect.w * rect.h >= totalCanvasArea * 0.35 &&
+        entry.node.children.length >= 2;
+
+      let colorIndex: number;
+      if (parentColorIndex !== null) {
+        colorIndex = parentColorIndex;
+      } else {
+        let nextColor = hashName(entry.node.name) % PALETTE_COUNT;
+        if (!isUmbrella && prevSiblingColor !== null && nextColor === prevSiblingColor) {
+          nextColor = (nextColor + 1) % PALETTE_COUNT;
+        }
+        colorIndex = nextColor;
+        prevSiblingColor = isUmbrella ? null : nextColor;
+      }
 
       const headerHeight = hasNestedChildren
         ? depth === 1
@@ -179,6 +216,7 @@ export function buildNestedTreemapLayout(
         colorIndex,
         headerHeight,
         isContainer: hasNestedChildren,
+        isUmbrella,
       });
 
       if (hasNestedChildren) {
@@ -190,7 +228,7 @@ export function buildNestedTreemapLayout(
           h: Math.max(0, rect.h - headerHeight - innerPad),
         };
         if (inner.w >= 20 && inner.h >= 18) {
-          recurse(entry.node.children, inner, depth + 1, colorIndex);
+          recurse(entry.node.children, inner, depth + 1, isUmbrella ? null : colorIndex);
         }
       }
     });

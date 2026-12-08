@@ -110,33 +110,32 @@ export interface SearchResult {
   aggregated?: boolean;
 }
 
-export interface ExcludedEntry {
+export type PathPurpose =
+  | "rebuildable_cache"
+  | "build_output"
+  | "app_data"
+  | "model_weights"
+  | "general";
+
+export interface ActiveHandle {
+  pid: string;
+  command: string;
   path: string;
-  reason: string;
 }
 
-export interface ApfsVolumeEntry {
-  device: string;
+export interface TrashPreflight {
+  path: string;
   name: string;
-  used_bytes: number;
-}
-
-export interface ApfsContainerLedger {
-  device: string;
-  capacity_bytes: number;
-  free_bytes: number;
-  metadata_remainder_bytes: number;
-  volumes: ApfsVolumeEntry[];
-}
-
-export interface PhysicalLedger {
-  physical_device: string;
-  physical_bytes: number;
-  layout_remainder_bytes: number;
-  data_volume_device: string | null;
-  data_volume_used_bytes: number | null;
-  same_data_volume: boolean;
-  containers: ApfsContainerLedger[];
+  is_dir: boolean;
+  file_count: number;
+  allocated_bytes: number;
+  logical_bytes: number;
+  hardlinked_files: number;
+  sparse_files: number;
+  purpose: PathPurpose;
+  active_handles: ActiveHandle[];
+  lsof_checked: boolean;
+  partial_inspection: boolean;
 }
 
 export interface ScanProgress {

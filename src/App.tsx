@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelScan,
   expandDirectory,
+  exportOfflineHtml,
   getAccessErrors,
   getDefaultRoot,
   getNodeCulprits,
   getView,
+  isTauriRuntime,
   openFdaSettings,
   openRoot,
   pickDirectory,
@@ -112,6 +114,8 @@ export function App() {
   includeCloudRef.current = includeCloud;
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
+  const [infoToast, setInfoToast] = useState<string | null>(null);
+  const [exportingHtml, setExportingHtml] = useState<boolean>(false);
   const [pendingTrash, setPendingTrash] = useState<PendingTrash | null>(null);
   const [trashing, setTrashing] = useState<boolean>(false);
 
@@ -121,6 +125,13 @@ export function App() {
     setTimeout(() => {
       setErrorToast((cur) => (cur === text ? null : cur));
     }, 5000);
+  }, []);
+
+  const showInfo = useCallback((text: string) => {
+    setInfoToast(text);
+    setTimeout(() => {
+      setInfoToast((cur) => (cur === text ? null : cur));
+    }, 4000);
   }, []);
 
   const pickDefaultSelection = useCallback((payload: ViewPayload): TreemapNodeView => {
@@ -488,6 +499,31 @@ export function App() {
     }
   }
 
+  async function handleExportHtml() {
+    if (!view || exportingHtml) return;
+    if (!isTauriRuntime()) {
+      showInfo(messages.toast.exportDesktopOnly);
+      return;
+    }
+    setExportingHtml(true);
+    try {
+      const savedPath = await exportOfflineHtml(
+        view.current_node_id,
+        maxDepth,
+        locale,
+        view.current_name || rootTitle,
+      );
+      if (savedPath) {
+        const fileName = savedPath.split(/[\\/]/).pop() || savedPath;
+        showInfo(messages.toast.exportSuccess(fileName, savedPath));
+      }
+    } catch (err) {
+      showError(err);
+    } finally {
+      setExportingHtml(false);
+    }
+  }
+
   async function handleOpenErrorsTab() {
     setActiveTab("errors");
     try {
@@ -598,6 +634,8 @@ export function App() {
           loadRoot(home, maxDepth, false);
         }}
         onScanDataVolume={() => loadRoot("/System/Volumes/Data", maxDepth, false)}
+        exportingHtml={exportingHtml}
+        onExportHtml={handleExportHtml}
         onOpenFda={() => openFdaSettings().catch(showError)}
       />
 
@@ -607,6 +645,19 @@ export function App() {
           <button
             type="button"
             onClick={() => setErrorToast(null)}
+            aria-label={messages.toast.close}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {infoToast && (
+        <div className="info-toast" role="status" aria-live="polite">
+          <span>{infoToast}</span>
+          <button
+            type="button"
+            onClick={() => setInfoToast(null)}
             aria-label={messages.toast.close}
           >
             ×

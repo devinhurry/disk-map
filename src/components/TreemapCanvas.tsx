@@ -15,104 +15,153 @@ interface TreemapCanvasProps {
   onDrillDown: (node: TreemapNodeView) => void;
 }
 
-interface PaletteFamily {
-  shades: [string, string, string, string, string, string];
-  border: string;
+interface LabelColors {
   text: string;
   sub: string;
 }
 
-// Harmonious muted earthy palette inspired by architectural paper.
-// Six gentle luminance steps per branch family keep depth 1..6 calm and legible.
-const PALETTE: PaletteFamily[] = [
+interface PaletteFamily extends LabelColors {
+  shades: [string, string, string, string];
+  border: string;
+}
+
+interface UmbrellaStyle extends LabelColors {
+  fill: string;
+  border: string;
+}
+
+// Curated 8-color Morandi earthy palette with clear container-vs-leaf contrast.
+const LIGHT_PALETTE: PaletteFamily[] = [
+  // 1. Sage green
   {
-    shades: ["#C9BCC6", "#C3B5C0", "#BDAEB9", "#B7A7B3", "#B1A0AD", "#AB99A7"],
-    border: "#F4F1EC",
-    text: "#231F22",
-    sub: "#4C444A",
+    shades: ["#D7E0D3", "#C9D6C3", "#BBCBB4", "#AEC1A6"],
+    border: "#F8F6F1",
+    text: "#1E251C",
+    sub: "#445240",
   },
+  // 2. Warm clay / terracotta
   {
-    shades: ["#CEB29E", "#C8A994", "#C2A18A", "#BC9981", "#B69178", "#B08970"],
-    border: "#F4F1EC",
-    text: "#261E19",
-    sub: "#524237",
+    shades: ["#E3CFC2", "#D9BFAE", "#CEAE9A", "#C39E87"],
+    border: "#F8F6F1",
+    text: "#271E18",
+    sub: "#564336",
   },
+  // 3. Dusty slate blue
   {
-    shades: ["#D4C9A5", "#CDC19B", "#C6B991", "#BFB187", "#B8A97E", "#B1A175"],
-    border: "#F4F1EC",
-    text: "#252218",
-    sub: "#514A36",
+    shades: ["#CED9E2", "#BDCDDA", "#ACC0D1", "#9CB4C8"],
+    border: "#F8F6F1",
+    text: "#1B232B",
+    sub: "#3E4E5E",
   },
+  // 4. Warm sand / ochre
   {
-    shades: ["#B8C7C4", "#B0C1BD", "#A8BBB7", "#A0B4B0", "#98AEA9", "#91A8A3"],
-    border: "#F4F1EC",
-    text: "#1B2422",
-    sub: "#3B4A47",
+    shades: ["#E4DBBE", "#DAD0AC", "#CFC399", "#C4B686"],
+    border: "#F8F6F1",
+    text: "#252116",
+    sub: "#534B34",
   },
+  // 5. Seafoam teal
   {
-    shades: ["#BCC6B4", "#B3BEA9", "#AAB69F", "#A2AF96", "#9AA78D", "#92A085"],
-    border: "#F4F1EC",
-    text: "#1E241B",
-    sub: "#414B3C",
+    shades: ["#CCE0DC", "#BAD4CF", "#A8C8C2", "#96BCB5"],
+    border: "#F8F6F1",
+    text: "#192624",
+    sub: "#3B524E",
   },
+  // 6. Soft plum-rose
   {
-    shades: ["#CEB6B5", "#C7ACAB", "#C0A3A1", "#B99A98", "#B2918F", "#AB8886"],
-    border: "#F4F1EC",
-    text: "#261D1D",
-    sub: "#503F3F",
+    shades: ["#DFD0D6", "#D4C0C8", "#C8B0BA", "#BCA0AC"],
+    border: "#F8F6F1",
+    text: "#261E22",
+    sub: "#52414A",
   },
+  // 7. Muted olive
   {
-    shades: ["#B7C1CE", "#AEB9C7", "#A5B1C0", "#9CA9B9", "#94A1B2", "#8C9AAB"],
-    border: "#F4F1EC",
-    text: "#1B2026",
-    sub: "#3C4652",
+    shades: ["#DBDEC7", "#CDD2B5", "#BFC6A3", "#B1B991"],
+    border: "#F8F6F1",
+    text: "#222519",
+    sub: "#4B5038",
+  },
+  // 8. Soft rose-stone
+  {
+    shades: ["#E2CFCB", "#D7BEB9", "#CBADA7", "#BF9C95"],
+    border: "#F8F6F1",
+    text: "#271E1D",
+    sub: "#564240",
   },
 ];
 
+const LIGHT_UMBRELLA: UmbrellaStyle = {
+  fill: "#EAE5DC",
+  border: "#F8F6F1",
+  text: "#231F1C",
+  sub: "#645D54",
+};
+
 const DARK_PALETTE: PaletteFamily[] = [
+  // 1. Sage green
   {
-    shades: ["#3E353C", "#423840", "#473C44", "#4B4049", "#50444D", "#544852"],
-    border: "#1C1A17",
+    shades: ["#2B3629", "#324030", "#3A4B37", "#435640"],
+    border: "#1B1916",
     text: "#F2EDE6",
     sub: "#C4BCB2",
   },
+  // 2. Warm clay / terracotta
   {
-    shades: ["#44332A", "#48362D", "#4C392F", "#503C32", "#543F35", "#584338"],
-    border: "#1C1A17",
+    shades: ["#3E2E26", "#48362C", "#533E33", "#5E473B"],
+    border: "#1B1916",
     text: "#F2EDE6",
     sub: "#C4BCB2",
   },
+  // 3. Dusty slate blue
   {
-    shades: ["#3E3927", "#423D2A", "#46402D", "#4A4430", "#4E4833", "#524C36"],
-    border: "#1C1A17",
+    shades: ["#28333D", "#2F3D49", "#374856", "#405363"],
+    border: "#1B1916",
     text: "#F2EDE6",
     sub: "#C4BCB2",
   },
+  // 4. Warm sand / ochre
   {
-    shades: ["#2B3A37", "#2F3E3B", "#33433F", "#374743", "#3B4C48", "#3F504C"],
-    border: "#1C1A17",
+    shades: ["#3B3524", "#453E2A", "#504831", "#5B5239"],
+    border: "#1B1916",
     text: "#F2EDE6",
     sub: "#C4BCB2",
   },
+  // 5. Seafoam teal
   {
-    shades: ["#30392D", "#343E30", "#384234", "#3C4637", "#404B3B", "#444F3E"],
-    border: "#1C1A17",
+    shades: ["#243634", "#2B403E", "#334B48", "#3B5653"],
+    border: "#1B1916",
     text: "#F2EDE6",
     sub: "#C4BCB2",
   },
+  // 6. Soft plum-rose
   {
-    shades: ["#463333", "#4A3636", "#4F3A3A", "#533E3E", "#574141", "#5C4545"],
-    border: "#1C1A17",
+    shades: ["#3B2E35", "#45363E", "#503E47", "#5B4751"],
+    border: "#1B1916",
     text: "#F2EDE6",
     sub: "#C4BCB2",
   },
+  // 7. Muted olive
   {
-    shades: ["#2D3642", "#313A47", "#353F4C", "#394351", "#3D4857", "#414C5C"],
-    border: "#1C1A17",
+    shades: ["#333726", "#3C412D", "#464B34", "#50563C"],
+    border: "#1B1916",
+    text: "#F2EDE6",
+    sub: "#C4BCB2",
+  },
+  // 8. Soft rose-stone
+  {
+    shades: ["#3E2D2C", "#483534", "#533D3C", "#5E4645"],
+    border: "#1B1916",
     text: "#F2EDE6",
     sub: "#C4BCB2",
   },
 ];
+
+const DARK_UMBRELLA: UmbrellaStyle = {
+  fill: "#292622",
+  border: "#1B1916",
+  text: "#EFEAE2",
+  sub: "#ADA599",
+};
 
 const FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif';
 
@@ -169,7 +218,8 @@ export function TreemapCanvas({
     if (!ctx) return;
 
     const isDark = resolvedTheme === "dark";
-    const activePalette = isDark ? DARK_PALETTE : PALETTE;
+    const activePalette = isDark ? DARK_PALETTE : LIGHT_PALETTE;
+    const umbrellaStyle = isDark ? DARK_UMBRELLA : LIGHT_UMBRELLA;
 
     ctx.save();
     ctx.scale(dpr, dpr);
@@ -182,15 +232,29 @@ export function TreemapCanvas({
     const ordered = [...boxes].sort((a, b) => a.depth - b.depth);
 
     for (const box of ordered) {
-      const palette = activePalette[box.colorIndex % activePalette.length];
       const { x, y, w, h } = box.rect;
       const isSelected = selectedKey === box.node.key;
       const isHovered = hoveredBox?.node.key === box.node.key;
 
-      const shadeIdx = Math.max(0, Math.min(box.depth - 1, palette.shades.length - 1));
-      let fill = palette.shades[shadeIdx];
-      if (box.node.kind === "summary" || box.node.aggregated) {
-        fill = palette.shades[Math.min(shadeIdx + 1, palette.shades.length - 1)];
+      let fill: string;
+      let border: string;
+      let labelColors: LabelColors;
+
+      if (box.isUmbrella) {
+        fill = umbrellaStyle.fill;
+        border = umbrellaStyle.border;
+        labelColors = umbrellaStyle;
+      } else {
+        const palette = activePalette[box.colorIndex % activePalette.length];
+        const shadeIdx = box.isContainer
+          ? Math.max(0, Math.min(box.depth - 1, palette.shades.length - 2))
+          : Math.max(1, Math.min(box.depth, palette.shades.length - 1));
+        fill =
+          box.node.kind === "summary" || box.node.aggregated
+            ? palette.shades[Math.min(shadeIdx + 1, palette.shades.length - 1)]
+            : palette.shades[shadeIdx];
+        border = palette.border;
+        labelColors = palette;
       }
 
       const radius = box.depth === 1 ? 6 : box.depth <= 3 ? 4 : 3;
@@ -207,7 +271,7 @@ export function TreemapCanvas({
       // Crisp inner light separator border
       drawRoundedRect(ctx, x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1), radius);
       ctx.lineWidth = box.depth === 1 ? 1.2 : box.depth <= 3 ? 1 : 0.85;
-      ctx.strokeStyle = palette.border;
+      ctx.strokeStyle = border;
       ctx.stroke();
 
       // Label rendering
@@ -234,11 +298,11 @@ export function TreemapCanvas({
             textY,
             availNameW,
             fontSize,
-            palette,
+            labelColors,
           );
 
           ctx.font = `400 ${fontSize - 0.5}px ${FONT_STACK}`;
-          ctx.fillStyle = palette.sub;
+          ctx.fillStyle = labelColors.sub;
           ctx.fillText(sizeLabel, x + padX + nameWidth + 7, textY);
         }
       } else if (w >= 46 && h >= 28) {
@@ -249,11 +313,11 @@ export function TreemapCanvas({
         const sizeFontSize = titleSize - 1;
 
         const startY = h >= 88 ? y + h * 0.44 : y + padY + titleSize * 0.85;
-        drawNodeLabel(ctx, box.node, messages, x + padX, startY, w - padX * 2, titleSize, palette);
+        drawNodeLabel(ctx, box.node, messages, x + padX, startY, w - padX * 2, titleSize, labelColors);
 
         if (h >= 42) {
           ctx.font = `400 ${sizeFontSize}px ${FONT_STACK}`;
-          ctx.fillStyle = palette.sub;
+          ctx.fillStyle = labelColors.sub;
           const sizeStr = formatBytes(box.node.allocated_bytes);
           ctx.fillText(fitText(ctx, sizeStr, w - padX * 2), x + padX, startY + titleSize + 5);
         }
@@ -395,7 +459,7 @@ function drawNodeLabel(
   y: number,
   maxWidth: number,
   fontSize: number,
-  palette: PaletteFamily,
+  palette: LabelColors,
 ): number {
   const boldFont = `600 ${fontSize}px ${FONT_STACK}`;
   const sepFont = `400 ${Math.max(10, fontSize - 0.5)}px ${FONT_STACK}`;

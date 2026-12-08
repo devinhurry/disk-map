@@ -26,6 +26,8 @@ interface TopHeaderProps {
   onPickFolder: () => void;
   onScanHome: () => void;
   onScanDataVolume: () => void;
+  exportingHtml?: boolean;
+  onExportHtml: () => void;
   onOpenFda: () => void;
 }
 
@@ -51,6 +53,8 @@ export function TopHeader({
   onPickFolder,
   onScanHome,
   onScanDataVolume,
+  exportingHtml = false,
+  onExportHtml,
   onOpenFda,
 }: TopHeaderProps) {
   const { locale, setLocale, messages } = useI18n();
@@ -215,6 +219,17 @@ export function TopHeader({
                   {messages.header.menu.scanDataVolume}
                 </button>
                 <div className="menu-divider" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={scanning || exportingHtml}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onExportHtml();
+                  }}
+                >
+                  {messages.header.menu.exportHtml}
+                </button>
                 <button
                   type="button"
                   role="menuitem"

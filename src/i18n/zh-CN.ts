@@ -34,6 +34,7 @@ export const zhCN: Messages = {
       pickFolderTitle: "选择要扫描的目录",
       scanHome: "扫描个人主目录 (~)",
       scanDataVolume: "扫描整个数据卷 (/System/Volumes/Data)",
+      exportHtml: "导出离线 HTML 快照...",
       openFda: "打开完全磁盘访问权限设置",
       summarizeSmall: "合并小文件目录",
       includeCloud: "包含桌面与云盘",
@@ -88,6 +89,9 @@ export const zhCN: Messages = {
   },
   toast: {
     close: "关闭提示",
+    exportSuccess: (fileName: string, fullPath: string) =>
+      `已导出离线 HTML 快照：${fileName}（${fullPath}）`,
+    exportDesktopOnly: "离线 HTML 快照导出仅在桌面端应用中可用。",
   },
   treemap: {
     empty: "当前目录没有可展示的子项",
@@ -119,8 +123,31 @@ export const zhCN: Messages = {
     filesLabel: "文件数量",
     subfoldersLabel: "子目录数",
     modifiedLabel: "最近修改",
+    purposeLabel: "用途提示",
     topItems: "主要占用项",
     deepHotspots: "深层大户",
+  },
+  purpose: {
+    rebuildable_cache: {
+      label: "可重建缓存",
+      hint: "通常为应用或构建工具的缓存，清理后可自动重新生成。",
+    },
+    build_output: {
+      label: "构建产物",
+      hint: "通常为编译产物或依赖目录，清理后可通过重新构建恢复。",
+    },
+    app_data: {
+      label: "应用数据",
+      hint: "属于应用容器或支持数据，清理前请确认不再需要其中的配置与记录。",
+    },
+    model_weights: {
+      label: "模型权重",
+      hint: "体积较大的 AI 模型文件或检查点，清理后可释放可观空间，再次使用需重新下载。",
+    },
+    general: {
+      label: "常规文件",
+      hint: "常规用户或项目文件，移到废纸篓前请确认内容。",
+    },
   },
   details: {
     viewSwitchAria: "详情视图切换",
@@ -194,6 +221,19 @@ export const zhCN: Messages = {
   trashModal: {
     title: "确认移到废纸篓？",
     desc: "将以下项目移入 macOS 废纸篓（不会永久擦除，可随时在废纸篓中放回原处）：",
+    checking: "正在检查进程占用与文件链接...",
+    purposePrefix: "用途提示",
+    activeHandlesTitle: "以下进程正在使用目标中的文件，请先关闭后再移到废纸篓。",
+    activeHandlesMore: (count: number) => `另有 ${count} 个占用进程`,
+    hardlinksCaveat: (count: string) =>
+      `包含 ${count} 个硬链接文件，移到废纸篓后可能不会立即释放全部统计空间。`,
+    sparseCaveat: (count: string) =>
+      `包含 ${count} 个稀疏文件，移到废纸篓后实际释放的物理空间可能小于逻辑大小。`,
+    hardlinksAndSparseCaveat: (hardlinked: string, sparse: string) =>
+      `包含 ${hardlinked} 个硬链接文件和 ${sparse} 个稀疏文件，移到废纸篓后可能不会立即释放全部统计空间。`,
+    lsofSkipped: "当前未能完成进程占用检查（不阻止移到废纸篓）。",
+    partialInspection: "目标目录较大，预检仅抽样检查了部分文件。",
+    preflightFailed: "移到废纸篓前无法完成安全预检：",
     cancel: "取消",
     confirm: "移到废纸篓",
     moving: "正在移动...",

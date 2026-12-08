@@ -2,6 +2,7 @@ import { useState } from "react";
 import { localizeNodeName, useI18n } from "../i18n";
 import type { DeepCulprit, TreemapNodeView } from "../types";
 import { formatBytes, formatCount, formatTimestamp } from "../utils/format";
+import { classifyPathPurpose } from "../utils/purpose";
 
 interface DetailSidebarProps {
   selected: TreemapNodeView;
@@ -41,6 +42,7 @@ export function DetailSidebar({
   const isRoot = selected.path === rootPath;
   const canTrash = !isSummary && !isRoot;
   const displayName = localizeNodeName(selected, messages);
+  const purpose = isSummary ? null : classifyPathPurpose(selected.path);
 
   async function handleCopyPath() {
     try {
@@ -243,6 +245,12 @@ export function DetailSidebar({
                 <dt>{messages.sidebar.modifiedLabel}</dt>
                 <dd>{formatTimestamp(selected.mtime_secs)}</dd>
               </div>
+              {purpose && (
+                <div className="meta-row">
+                  <dt>{messages.sidebar.purposeLabel}</dt>
+                  <dd title={messages.purpose[purpose].hint}>{messages.purpose[purpose].label}</dd>
+                </div>
+              )}
             </dl>
 
             {selected.children.length > 0 && (

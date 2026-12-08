@@ -1,8 +1,9 @@
 use disk_map_core::{
     apply_path_removed, default_cache_dir, load_snapshot, measure_volume_with_ledger,
     move_to_trash, open_full_disk_access_settings, probe_physical_ledger, refresh_subtree,
-    reveal_in_finder, run_full_scan, run_incremental_scan, save_snapshot, AccessError,
-    DeepCulprit, PhysicalLedger, ScanOptions, ScanSnapshot, SearchResult, ViewPayload,
+    render_offline_html, reveal_in_finder, run_full_scan, run_incremental_scan, save_snapshot,
+    AccessError, DeepCulprit, PhysicalLedger, ScanOptions, ScanSnapshot, SearchResult,
+    TrashPreflight, ViewPayload,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -418,6 +419,35 @@ async fn trash_path(
 }
 
 #[tauri::command]
+async fn inspect_trash_target(path: String) -> Result<TrashPreflight, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        disk_map_core::inspect_trash_target(Path::new(&path))
+    })
+    .await
+    .map_err(|e| format!("删除预检线程异常: {}", e))?
+}
+
+#[tauri::command]
+fn export_offline_html(
+    current_node_id: u32,
+    max_depth: usize,
+    locale: String,
+    output_path: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let view = {
+        let guard = state.snapshot.lock().unwrap();
+        let snap = guard
+            .as_ref()
+            .ok_or_else(|| "尚未扫描任何目录".to_string())?;
+        build_view_from_snapshot(snap, current_node_id, max_depth, &state.ledger_cache, false)
+    };
+    let html = render_offline_html(&view, &locale);
+    std::fs::write(&output_path, html).map_err(|e| format!("写入 HTML 快照失败: {}", e))?;
+    Ok(output_path)
+}
+
+#[tauri::command]
 fn open_fda_settings() -> Result<(), String> {
     open_full_disk_access_settings()
 }
@@ -445,7 +475,9 @@ pub fn run() {
             cancel_scan,
             search_nodes,
             reveal_path,
+            inspect_trash_target,
             trash_path,
+            export_offline_html,
             open_fda_settings
         ])
         .run(tauri::generate_context!())

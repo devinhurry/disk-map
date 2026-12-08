@@ -1,6 +1,76 @@
 use crate::snapshot::default_cache_dir;
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathPurpose {
+    RebuildableCache,
+    BuildOutput,
+    AppData,
+    ModelWeights,
+    General,
+}
+
+/// Classify a filesystem path by its likely cleanup risk / purpose.
+pub fn classify_path_purpose(path: &Path) -> PathPurpose {
+    let raw = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let trimmed = raw.trim_matches('/');
+    let normalized = if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}/", trimmed)
+    };
+
+    if normalized.contains(".gguf")
+        || normalized.contains(".safetensors")
+        || normalized.contains("/huggingface/")
+        || normalized.contains("/ollama/")
+        || normalized.contains("/checkpoints/")
+        || normalized.contains("weights")
+        || normalized.contains("models/")
+    {
+        return PathPurpose::ModelWeights;
+    }
+
+    if normalized.contains("/caches/")
+        || normalized.contains("/cache/")
+        || normalized.contains("/.cache/")
+        || normalized.contains("/deriveddata/")
+        || normalized.contains("/modulecache")
+        || normalized.contains("/.npm")
+        || normalized.contains("/.pnpm")
+        || normalized.contains("/.bun/install/cache")
+        || normalized.contains("/.cargo/registry")
+        || normalized.contains("/go-build")
+        || normalized.contains("/__pycache__")
+    {
+        return PathPurpose::RebuildableCache;
+    }
+
+    if normalized.contains("/target/")
+        || normalized.contains("/node_modules")
+        || normalized.contains("/build/")
+        || normalized.contains("/dist/")
+        || normalized.contains("/.next/")
+        || normalized.contains("/pods/")
+        || normalized.contains("/intermediates.noindex")
+    {
+        return PathPurpose::BuildOutput;
+    }
+
+    if normalized.contains("/containers/")
+        || normalized.contains("/group containers/")
+        || normalized.contains("/application support/")
+        || normalized.contains("/library/mail/")
+        || normalized.contains("/library/messages/")
+    {
+        return PathPurpose::AppData;
+    }
+
+    PathPurpose::General
+}
 
 pub const SMALL_FILE_BYTES: u64 = 128 * 1024;
 pub const DENSE_SMALL_MIN_FILES: u32 = 1000;

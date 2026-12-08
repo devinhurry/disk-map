@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AccessError,
   BreadcrumbItem,
@@ -9,9 +9,11 @@ import type {
   PhysicalLedger,
   ScanProgress,
   SearchResult,
+  TrashPreflight,
   TreemapNodeView,
   ViewPayload,
 } from "./types";
+import { classifyPathPurpose } from "./utils/purpose";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -151,6 +153,13 @@ export async function revealPath(path: string): Promise<void> {
   return invoke<void>("reveal_path", { path });
 }
 
+export async function inspectTrashTarget(path: string): Promise<TrashPreflight> {
+  if (!isTauriRuntime()) {
+    return buildDemoTrashPreflight(path);
+  }
+  return invoke<TrashPreflight>("inspect_trash_target", { path });
+}
+
 export async function trashPath(
   path: string,
   currentNodeId: number,
@@ -160,6 +169,35 @@ export async function trashPath(
     return buildBrowserDemoPayload(currentNodeId, maxDepth, "subtree_refresh");
   }
   return invoke<ViewPayload>("trash_path", { path, currentNodeId, maxDepth });
+}
+
+export async function exportOfflineHtml(
+  currentNodeId: number,
+  maxDepth: number,
+  locale: string,
+  defaultName: string,
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const safeName =
+    defaultName
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "snapshot";
+  const outputPath = await saveDialog({
+    defaultPath: `disk-map-${safeName}.html`,
+    filters: [{ name: "HTML", extensions: ["html"] }],
+  });
+  if (!outputPath) {
+    return null;
+  }
+  return invoke<string>("export_offline_html", {
+    currentNodeId,
+    maxDepth,
+    locale,
+    outputPath,
+  });
 }
 
 export async function openFdaSettings(): Promise<void> {
@@ -1010,6 +1048,36 @@ function findDemoNode(node: TreemapNodeView, id: number): TreemapNodeView | null
     if (found) return found;
   }
   return null;
+}
+
+function findDemoNodeByPath(node: TreemapNodeView, targetPath: string): TreemapNodeView | null {
+  if (node.path === targetPath) return node;
+  for (const c of node.children) {
+    const found = findDemoNodeByPath(c, targetPath);
+    if (found) return found;
+  }
+  return null;
+}
+
+function buildDemoTrashPreflight(path: string): TrashPreflight {
+  const matched = findDemoNodeByPath(DEMO_TREE, path);
+  const segs = path.split("/").filter(Boolean);
+  const fallbackName = segs[segs.length - 1] || path;
+  const allocated = matched?.allocated_bytes ?? Math.round(128 * MB);
+  return {
+    path,
+    name: matched?.name ?? fallbackName,
+    is_dir: matched ? matched.kind === "directory" : true,
+    file_count: matched?.file_count ?? 1,
+    allocated_bytes: allocated,
+    logical_bytes: allocated,
+    hardlinked_files: 0,
+    sparse_files: 0,
+    purpose: classifyPathPurpose(path),
+    active_handles: [],
+    lsof_checked: true,
+    partial_inspection: false,
+  };
 }
 
 function findDemoAncestors(node: TreemapNodeView, targetId: number): TreemapNodeView[] | null {

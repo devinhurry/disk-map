@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod compat;
+pub mod export;
 pub mod fsevents;
 pub mod incremental;
 pub mod macos_scan;
@@ -8,8 +9,12 @@ pub mod policy;
 pub mod snapshot;
 pub mod volume;
 
-pub use actions::{move_to_trash, open_full_disk_access_settings, reveal_in_finder};
+pub use actions::{
+    inspect_trash_target, move_to_trash, open_full_disk_access_settings, reveal_in_finder,
+    ActiveHandle, TrashPreflight,
+};
 pub use compat::export_disk_audit_compat;
+pub use export::render_offline_html;
 pub use incremental::{
     apply_path_removed, refresh_subtree, run_full_scan, run_incremental_scan, MAX_FULL_AGE_SECS,
 };
@@ -20,8 +25,9 @@ pub use model::{
     SearchResult, TreeItemKind, TreemapNodeView, ViewPayload, VolumeSummary,
 };
 pub use policy::{
-    canonical_data_path, default_cloud_exclusions, is_known_small_file_component,
-    should_aggregate_dir, DENSE_SMALL_MIN_FILES, DENSE_SMALL_RATIO, SMALL_FILE_BYTES,
+    canonical_data_path, classify_path_purpose, default_cloud_exclusions,
+    is_known_small_file_component, should_aggregate_dir, PathPurpose, DENSE_SMALL_MIN_FILES,
+    DENSE_SMALL_RATIO, SMALL_FILE_BYTES,
 };
 pub use snapshot::{default_cache_dir, load_snapshot, save_snapshot, snapshot_file_for_root};
 pub use volume::{
@@ -536,5 +542,193 @@ mod tests {
         {
             let _ = ledger;
         }
+    }
+
+    #[test]
+    fn classify_path_purpose_detects_cache_build_app_and_models() {
+        use std::path::Path;
+
+        // ModelWeights (including priority over RebuildableCache for ~/.cache/huggingface)
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/Downloads/qwen2.5-7b.gguf")),
+            PathPurpose::ModelWeights
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/models/llama.safetensors")),
+            PathPurpose::ModelWeights
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/.cache/huggingface/hub/models--foo")),
+            PathPurpose::ModelWeights
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/ollama/blobs")),
+            PathPurpose::ModelWeights
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/train/checkpoints/step-1000")),
+            PathPurpose::ModelWeights
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/ai/weights/model.bin")),
+            PathPurpose::ModelWeights
+        );
+
+        // RebuildableCache
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/Library/Caches/Homebrew")),
+            PathPurpose::RebuildableCache
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/Library/Developer/Xcode/DerivedData")),
+            PathPurpose::RebuildableCache
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/.cargo/registry/cache")),
+            PathPurpose::RebuildableCache
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/.bun/install/cache")),
+            PathPurpose::RebuildableCache
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/project/__pycache__")),
+            PathPurpose::RebuildableCache
+        );
+
+        // BuildOutput
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/dev/disk-map/target/release")),
+            PathPurpose::BuildOutput
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/web/node_modules")),
+            PathPurpose::BuildOutput
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/web/.next/static")),
+            PathPurpose::BuildOutput
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/ios/Pods/Alamofire")),
+            PathPurpose::BuildOutput
+        );
+
+        // AppData
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/Library/Containers/com.apple.Safari")),
+            PathPurpose::AppData
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new(
+                "/Users/alice/Library/Group Containers/group.com.example"
+            )),
+            PathPurpose::AppData
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/Library/Application Support/Slack")),
+            PathPurpose::AppData
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/Library/Mail/V10")),
+            PathPurpose::AppData
+        );
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/Library/Messages/Attachments")),
+            PathPurpose::AppData
+        );
+
+        // General
+        assert_eq!(
+            classify_path_purpose(Path::new("/Users/alice/Pictures/vacation.jpg")),
+            PathPurpose::General
+        );
+    }
+
+    #[test]
+    fn inspect_trash_target_detects_hardlinks_and_open_handle() {
+        let tmp = TempDir::new().unwrap();
+        let target_dir = tmp.path().join("target_cache");
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let f1 = target_dir.join("active.bin");
+        let f2 = target_dir.join("active_hardlink.bin");
+        write_bytes(&f1, 64 * 1024);
+        fs::hard_link(&f1, &f2).unwrap();
+
+        // Keep a real open File handle inside the inspected directory.
+        let _open_handle = File::open(&f1).unwrap();
+
+        let preflight = inspect_trash_target(&target_dir).unwrap();
+        assert!(preflight.is_dir);
+        assert_eq!(preflight.name, "target_cache");
+        assert_eq!(preflight.file_count, 2);
+        assert!(preflight.allocated_bytes > 0);
+        assert!(preflight.logical_bytes >= 64 * 1024);
+        assert!(
+            preflight.hardlinked_files >= 1,
+            "expected hardlinked_files >= 1, got {}",
+            preflight.hardlinked_files
+        );
+
+        if preflight.lsof_checked {
+            let current_pid = std::process::id().to_string();
+            assert!(
+                preflight
+                    .active_handles
+                    .iter()
+                    .any(|h| h.pid == current_pid),
+                "expected active_handles to include current PID {}, got {:?}",
+                current_pid,
+                preflight.active_handles
+            );
+        }
+
+        drop(_open_handle);
+    }
+
+    #[test]
+    fn render_offline_html_escapes_script_tags_and_embeds_view() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let sub_dir = root.join("sample_dir");
+        fs::create_dir_all(&sub_dir).unwrap();
+        write_bytes(&sub_dir.join("payload.bin"), 64 * 1024);
+
+        let snap = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
+        let vol = measure_volume(root, snap.nodes[0].total_allocated_bytes, false);
+        let mut view = snap.build_view(0, 3, vol);
+
+        // Inject a malicious directory name containing `</script><img src=x>` into both
+        // the tree node and header fields to verify script JSON escaping and HTML escaping.
+        let malicious_name = "</script><img src=x>";
+        view.current_name = malicious_name.to_string();
+        if let Some(first) = view.tree.children.first_mut() {
+            first.name = malicious_name.to_string();
+            first.path = format!("{}/{}", view.root_path, malicious_name);
+        }
+
+        let html_zh = render_offline_html(&view, "zh-CN");
+        assert!(html_zh.starts_with("<!DOCTYPE html>"));
+        assert!(html_zh.contains("</html>"));
+        assert!(html_zh.contains("lang=\"zh-CN\""));
+        assert!(html_zh.contains("离线只读快照"));
+        assert!(
+            !html_zh.contains("</script><img"),
+            "raw </script><img tag must never appear in exported HTML"
+        );
+        assert!(
+            html_zh.contains("\\u003c/script\\u003e\\u003cimg src=x\\u003e"),
+            "expected escaped directory name in embedded JSON"
+        );
+        assert!(
+            html_zh.contains("&lt;/script&gt;&lt;img src=x&gt;"),
+            "expected HTML-escaped title/header text"
+        );
+
+        let html_en = render_offline_html(&view, "en");
+        assert!(html_en.contains("lang=\"en\""));
+        assert!(html_en.contains("Offline snapshot (read-only)"));
+        assert!(!html_en.contains("</script><img"));
     }
 }

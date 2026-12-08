@@ -16,6 +16,9 @@
   --danger-bg-hover: #fbe8e6;
   --danger-border: #e6c6c2;
   --danger-border-hover: #d9a49e;
+  --info-bg: #f1f5f0;
+  --info-border: #ccd8ca;
+  --info-fg: #2f4d35;
   --donut-track: #ede9e0;
   --treemap-bg: #f7f5f0;
   --toggle-active-bg: #ffffff;
@@ -51,6 +54,9 @@
   --danger-bg-hover: #3b2726;
   --danger-border: #593532;
   --danger-border-hover: #744440;
+  --info-bg: #202a22;
+  --info-border: #374a3a;
+  --info-fg: #c2d9c6;
   --donut-track: #2e2b27;
   --treemap-bg: #1e1c19;
   --toggle-active-bg: #36332e;
@@ -239,8 +245,13 @@ input {
   transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.dropdown-menu > button:hover {
+.dropdown-menu > button:hover:not(:disabled) {
   background: var(--bg-subtle);
+}
+
+.dropdown-menu > button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .menu-checkbox-row {
@@ -1781,6 +1792,12 @@ input {
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-danger-solid:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .modal-backdrop {
@@ -1834,6 +1851,76 @@ input {
   font-size: var(--text-sm);
   color: var(--ink-secondary);
   word-break: break-all;
+}
+
+.modal-preflight {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.modal-preflight-loading {
+  color: var(--ink-secondary);
+}
+
+.modal-preflight-row {
+  color: var(--ink-primary);
+}
+
+.modal-preflight-label {
+  color: var(--ink-secondary);
+}
+
+.modal-preflight-hint {
+  margin-top: 2px;
+  color: var(--ink-secondary);
+}
+
+.modal-preflight-caveat {
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+}
+
+.modal-preflight-warning {
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+}
+
+.modal-preflight-warning-title {
+  font-weight: 600;
+}
+
+.modal-preflight-warning-detail {
+  margin-top: 4px;
+  word-break: break-word;
+}
+
+.modal-handle-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.modal-handle-more {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  opacity: 0.85;
+}
+
+.modal-preflight-note {
+  color: var(--ink-muted);
 }
 
 .modal-actions {
@@ -1893,6 +1980,33 @@ input {
   background: transparent;
   font-size: 1.125rem;
   cursor: pointer;
+}
+
+.info-toast {
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--info-bg);
+  border: 1px solid var(--info-border);
+  color: var(--info-fg);
+  font-size: var(--text-sm);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.info-toast span {
+  min-width: 0;
+  word-break: break-all;
+}
+
+.info-toast button {
+  border: none;
+  background: transparent;
+  font-size: 1.125rem;
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
 .icon-spin {

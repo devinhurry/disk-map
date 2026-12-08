@@ -32,6 +32,7 @@ export const en = {
       pickFolderTitle: "Choose folder to scan",
       scanHome: "Scan Home (~)",
       scanDataVolume: "Scan Data volume (/System/Volumes/Data)",
+      exportHtml: "Export HTML snapshot...",
       openFda: "Full Disk Access settings",
       summarizeSmall: "Group small-file folders",
       includeCloud: "Include Desktop & Cloud",
@@ -86,6 +87,9 @@ export const en = {
   },
   toast: {
     close: "Dismiss notice",
+    exportSuccess: (fileName: string, fullPath: string) =>
+      `Saved HTML snapshot: ${fileName} (${fullPath})`,
+    exportDesktopOnly: "Offline HTML snapshot export is available in the desktop app.",
   },
   treemap: {
     empty: "No items to display in this folder",
@@ -117,8 +121,31 @@ export const en = {
     filesLabel: "Files",
     subfoldersLabel: "Subfolders",
     modifiedLabel: "Modified",
+    purposeLabel: "Purpose",
     topItems: "Top items",
     deepHotspots: "Deep hotspots",
+  },
+  purpose: {
+    rebuildable_cache: {
+      label: "Rebuildable cache",
+      hint: "Cache files that apps or build tools can normally regenerate automatically.",
+    },
+    build_output: {
+      label: "Build output",
+      hint: "Compiled artifacts or dependencies that can usually be recreated by rebuilding.",
+    },
+    app_data: {
+      label: "App data",
+      hint: "Application container or support data. Verify it is no longer needed before removing.",
+    },
+    model_weights: {
+      label: "Model weights",
+      hint: "Large AI model files or checkpoints. Removing frees space but requires re-downloading later.",
+    },
+    general: {
+      label: "General",
+      hint: "General user or project files. Review contents before moving to Trash.",
+    },
   },
   details: {
     viewSwitchAria: "Detail view switcher",
@@ -194,6 +221,21 @@ export const en = {
   trashModal: {
     title: "Move to Trash?",
     desc: "Move the following item to the macOS Trash. It will not be permanently erased and can be restored from the Trash at any time:",
+    checking: "Checking active processes and file links...",
+    purposePrefix: "Purpose",
+    activeHandlesTitle:
+      "Files are currently in use by running processes. Close them before moving to Trash.",
+    activeHandlesMore: (count: number) =>
+      `+${count} more active ${count === 1 ? "process" : "processes"}`,
+    hardlinksCaveat: (count: string) =>
+      `Contains ${count} hard-linked files. Moving to Trash may not immediately reclaim the full reported space.`,
+    sparseCaveat: (count: string) =>
+      `Contains ${count} sparse files. Moving to Trash may reclaim less physical space than the logical size.`,
+    hardlinksAndSparseCaveat: (hardlinked: string, sparse: string) =>
+      `Contains ${hardlinked} hard-linked and ${sparse} sparse files. Moving to Trash may not immediately reclaim the full reported space.`,
+    lsofSkipped: "Process handle check was unavailable for this item.",
+    partialInspection: "Inspection sampled part of this large folder due to size limits.",
+    preflightFailed: "Unable to inspect this target before moving to Trash:",
     cancel: "Cancel",
     confirm: "Move to Trash",
     moving: "Moving...",
