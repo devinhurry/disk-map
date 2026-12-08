@@ -1,7 +1,10 @@
 pub mod actions;
+pub mod deletion;
+pub mod process;
 pub mod compat;
 pub mod export;
 pub mod fsevents;
+pub mod identity;
 pub mod incremental;
 pub mod macos_scan;
 pub mod model;
@@ -16,7 +19,7 @@ pub use actions::{
 pub use compat::export_disk_audit_compat;
 pub use export::render_offline_html;
 pub use incremental::{
-    apply_path_removed, expand_node_subtree, refresh_subtree, run_full_scan,
+    apply_path_removed, expand_node_subtree, expand_node_subtree_cancellable, refresh_subtree, refresh_subtree_cancellable, run_full_scan,
     run_full_scan_with_live, run_incremental_scan, run_incremental_scan_with_live,
     MAX_FULL_AGE_SECS,
 };

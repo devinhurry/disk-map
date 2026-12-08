@@ -161,14 +161,22 @@ export async function inspectTrashTarget(path: string): Promise<TrashPreflight> 
 }
 
 export async function trashPath(
-  path: string,
+  token: string,
+  confirmation: string,
+  permanent: boolean,
   currentNodeId: number,
   maxDepth: number,
 ): Promise<ViewPayload> {
   if (!isTauriRuntime()) {
     return buildBrowserDemoPayload(currentNodeId, maxDepth, "subtree_refresh");
   }
-  return invoke<ViewPayload>("trash_path", { path, currentNodeId, maxDepth });
+  return invoke<ViewPayload>("trash_path", {
+    token,
+    confirmation,
+    permanent,
+    currentNodeId,
+    maxDepth,
+  });
 }
 
 export async function exportOfflineHtml(
@@ -1085,6 +1093,7 @@ function buildDemoTrashPreflight(path: string): TrashPreflight {
     active_handles: [],
     lsof_checked: true,
     partial_inspection: false,
+    token: "demo",
   };
 }
 
@@ -1142,10 +1151,7 @@ function buildDemoCulprits(nodeId: number, limit = 6): DeepCulprit[] {
     for (const child of parent.children) {
       if (child.kind === "summary") continue;
       if (depth >= 2) {
-        const largestChild = child.children.reduce(
-          (max, c) => Math.max(max, c.allocated_bytes),
-          0,
-        );
+        const largestChild = child.children.reduce((max, c) => Math.max(max, c.allocated_bytes), 0);
         const isPassthroughDir =
           child.kind === "directory" &&
           child.children.length > 0 &&
@@ -1304,4 +1310,10 @@ function buildBrowserDemoPayload(
       : DEMO_EXCLUDED_PATHS,
     ledger: DEMO_LEDGER,
   };
+}
+
+export async function initialView(maxDepth: number): Promise<ViewPayload | null> {
+  return isTauriRuntime()
+    ? invoke("initial_view", { maxDepth })
+    : buildBrowserDemoPayload(0, maxDepth, "full");
 }

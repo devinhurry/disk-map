@@ -18,6 +18,7 @@ import {
   searchNodes,
   subscribeScanEvents,
   trashPath,
+  initialView,
 } from "./api";
 import { AccessErrorsView } from "./components/AccessErrorsView";
 import { DetailSidebar } from "./components/DetailSidebar";
@@ -98,7 +99,7 @@ export function App() {
   const searchSeqRef = useRef<number>(0);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const [errors, setErrors] = useState<AccessError[]>([]);
-  const [scanning, setScanning] = useState<boolean>(true);
+  const [scanning, setScanning] = useState<boolean>(false);
   const [stopping, setStopping] = useState<boolean>(false);
   const [refreshingDir, setRefreshingDir] = useState<boolean>(false);
   const [expandingDir, setExpandingDir] = useState<boolean>(false);
@@ -202,14 +203,21 @@ export function App() {
       cleanup = fn;
     });
 
-    getDefaultRoot()
-      .then((root) => loadRoot(root, 0, false))
+    initialView(0)
+      .then((saved) => {
+        if (saved) {
+          setView(saved);
+          setSelectedNode(pickDefaultSelection(saved));
+          setIncludeCloud(saved.include_cloud ?? false);
+          setSummarizeSmall(saved.summarize_small ?? true);
+        }
+      })
       .catch(showError);
 
     return () => {
       cleanup?.();
     };
-  }, [loadRoot, pickDefaultSelection, showError]);
+  }, [pickDefaultSelection, showError]);
 
   useEffect(() => {
     if (!crumbMenuOpen) return;
@@ -299,6 +307,10 @@ export function App() {
   });
 
   async function handleNavigateNode(nodeId: number, depthOverride?: number) {
+    if (scanning) return;
+    setScanning(true);
+    setStopping(false);
+    setProgress(null);
     const depth = depthOverride ?? maxDepth;
     setCrumbMenuOpen(false);
     try {
@@ -308,6 +320,9 @@ export function App() {
       setActiveTab("map");
     } catch (err) {
       showError(err);
+    } finally {
+      setScanning(false);
+      setStopping(false);
     }
   }
 
@@ -392,7 +407,11 @@ export function App() {
     includeCloud?: boolean;
     summarizeSmall?: boolean;
   }) {
-    if (!view || scanning) return;
+    if (scanning) return;
+    if (!view) {
+      await loadRoot(await getDefaultRoot(), maxDepth, false);
+      return;
+    }
     const nextIncludeCloud = overrides?.includeCloud ?? includeCloudRef.current;
     const nextSummarizeSmall = overrides?.summarizeSmall ?? summarizeSmallRef.current;
     setScanning(true);
@@ -422,7 +441,11 @@ export function App() {
   }
 
   async function handleRefreshFull() {
-    if (!view || scanning) return;
+    if (scanning) return;
+    if (!view) {
+      await loadRoot(await getDefaultRoot(), maxDepth, false);
+      return;
+    }
     setScanning(true);
     setStopping(false);
     setProgress(null);
@@ -474,8 +497,9 @@ export function App() {
   }
 
   async function handleExpandDirectory(nodeId: number) {
-    if (!view || expandingDir) return;
+    if (!view || expandingDir || scanning) return;
     setExpandingDir(true);
+    setScanning(true);
     try {
       const next = await expandDirectory(nodeId, maxDepth, view.current_node_id);
       setView(next);
@@ -485,12 +509,15 @@ export function App() {
       showError(err);
     } finally {
       setExpandingDir(false);
+      setScanning(false);
+      setStopping(false);
     }
   }
 
   async function handleRefreshDirectory(path: string) {
-    if (!view || refreshingDir) return;
+    if (!view || refreshingDir || scanning) return;
     setRefreshingDir(true);
+    setScanning(true);
     try {
       const next = await refreshDirectory(path, view.current_node_id, maxDepth);
       setView(next);
@@ -499,6 +526,8 @@ export function App() {
       showError(err);
     } finally {
       setRefreshingDir(false);
+      setScanning(false);
+      setStopping(false);
     }
   }
 
@@ -544,16 +573,22 @@ export function App() {
     }
   }
 
-  async function handleConfirmTrash() {
+  async function handleConfirmTrash(token: string, confirmation: string, permanent: boolean) {
     if (!pendingTrash || !view) return;
     setTrashing(true);
     try {
-      const next = await trashPath(pendingTrash.path, view.current_node_id, maxDepth);
-      setView(next);
-      setSelectedNode(pickDefaultSelection(next));
+      const next = await trashPath(token, confirmation, permanent, view.current_node_id, maxDepth);
+      const removedRoot = pendingTrash.path === view.root_path;
+      setView(removedRoot ? null : next);
+      setSelectedNode(removedRoot ? null : pickDefaultSelection(next));
       setPendingTrash(null);
     } catch (err) {
       showError(err);
+      // A failed deletion can still remove part of a target. Read the updated cache only.
+      const latest = await initialView(maxDepth).catch(() => null);
+      setView(latest);
+      setSelectedNode(latest ? pickDefaultSelection(latest) : null);
+      setPendingTrash(null);
     } finally {
       setTrashing(false);
     }
@@ -875,7 +910,11 @@ export function App() {
                         ) : (
                           searchResults.map((item) => {
                             const displayName = localizeNodeName(
-                              { kind: item.kind, name: item.name, dir_count: 0 },
+                              {
+                                kind: item.kind,
+                                name: item.name,
+                                dir_count: 0,
+                              },
                               messages,
                             );
                             const relPath =
@@ -1053,8 +1092,10 @@ export function App() {
         </>
       ) : (
         <div className="initial-loading">
-          <div className="loading-spinner" />
-          <p className="loading-title">{messages.loading.scanningTitle}</p>
+          {scanning && <div className="loading-spinner" />}
+          <p className="loading-title">
+            {scanning ? messages.loading.scanningTitle : messages.port.empty}
+          </p>
           {progress && (
             <p className="loading-sub">
               {messages.loading.progress(

@@ -20,6 +20,7 @@ export interface VolumeSummary {
 }
 
 export interface TreemapNodeView {
+  logical_bytes?: number | null;
   key: string;
   node_id: number | null;
   name: string;
@@ -49,6 +50,7 @@ export interface DeepCulprit {
 }
 
 export interface DiskRowItem {
+  logical_bytes?: number | null;
   key: string;
   node_id: number | null;
   name: string;
@@ -124,6 +126,7 @@ export interface ActiveHandle {
 }
 
 export interface TrashPreflight {
+  token: string;
   path: string;
   name: string;
   is_dir: boolean;
@@ -148,6 +151,7 @@ export interface ScanProgress {
 }
 
 export interface ViewPayload {
+  current_logical_bytes?: number | null;
   root_path: string;
   current_node_id: number;
   current_path: string;

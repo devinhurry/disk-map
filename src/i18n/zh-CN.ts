@@ -1,6 +1,13 @@
 import type { Messages } from "./en";
 
 export const zhCN: Messages = {
+  port: {
+    logical: "文件大小",
+    permanent: "永久删除",
+    permanentWarning: "不经过废纸篓，删除后无法撤销。",
+    typeName: "输入完整目录名以确认：",
+    empty: "点击刷新，查看磁盘占用",
+  },
   scanMode: {
     full: "全量扫描",
     incremental: "增量刷新",
@@ -110,7 +117,7 @@ export const zhCN: Messages = {
     foldedNote: (levels: number) => `已自动合并 ${levels} 层单主导路径`,
     refreshed: "已刷新",
     partialStats: "部分统计（含无权限子项）",
-    moveToTrash: "移到废纸篓...",
+    moveToTrash: "删除…",
     expandContents: "查看内部文件",
     expandingContents: "正在展开...",
     details: "详细信息",

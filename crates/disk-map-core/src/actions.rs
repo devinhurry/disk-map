@@ -35,32 +35,12 @@ pub struct TrashPreflight {
     pub partial_inspection: bool,
 }
 
-/// Validate that a trash target exists and is not a protected system root or home directory.
+/// Validate that a trash target exists. Confirmation is the user’s decision.
 fn validate_trash_target(path: &Path) -> Result<PathBuf, String> {
     if !path.exists() {
         return Err(format!("目标不存在: {}", path.display()));
     }
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = canonical.display().to_string();
-    // Guard against accidentally trashing system roots or home directory itself.
-    let home = std::env::var("HOME").unwrap_or_default();
-    let home_canon = if !home.is_empty() {
-        std::fs::canonicalize(&home)
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| home.clone())
-    } else {
-        String::new()
-    };
-    if s == "/"
-        || s == "/System"
-        || s == "/System/Volumes/Data"
-        || s == "/Users"
-        || s == "/Applications"
-        || s == "/Library"
-        || (!home.is_empty() && (s == home || s == home_canon))
-    {
-        return Err(format!("安全保护：禁止将系统目录或主目录移到废纸篓 ({})", s));
-    }
     Ok(canonical)
 }
 

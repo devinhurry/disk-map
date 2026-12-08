@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { localizeNodeName, useI18n } from "../i18n";
 import type { DeepCulprit, TreemapNodeView } from "../types";
-import { formatBytes, formatCount, formatTimestamp } from "../utils/format";
+import { formatBytes, formatItemBytes, formatCount, formatTimestamp } from "../utils/format";
 import { classifyPathPurpose } from "../utils/purpose";
 
 interface DetailSidebarProps {
@@ -40,7 +40,7 @@ export function DetailSidebar({
   const isDirectory = selected.kind === "directory" && selected.node_id !== null;
   const isSummary = selected.kind === "summary";
   const isRoot = selected.path === rootPath;
-  const canTrash = !isSummary && !isRoot;
+  const canTrash = !isSummary;
   const displayName = localizeNodeName(selected, messages);
   const purpose = isSummary ? null : classifyPathPurpose(selected.path);
 
@@ -154,7 +154,7 @@ export function DetailSidebar({
 
       <div className="sidebar-size-row">
         <div className="sidebar-size-meta">
-          <div className="sidebar-size-value">{formatBytes(selected.allocated_bytes)}</div>
+          <div className="sidebar-size-value">{formatItemBytes(selected)}</div>
           <div className="sidebar-size-note">
             {selected.complete ? messages.sidebar.refreshed : messages.sidebar.partialStats}
           </div>
@@ -232,6 +232,10 @@ export function DetailSidebar({
                 <dd>{messages.sidebar.kind[selected.kind]}</dd>
               </div>
               <div className="meta-row">
+                <dt>{messages.port.logical}</dt>
+                <dd>{formatBytes(selected.logical_bytes)}</dd>
+              </div>
+              <div className="meta-row">
                 <dt>{messages.sidebar.filesLabel}</dt>
                 <dd>{formatCount(selected.file_count, locale)}</dd>
               </div>
@@ -274,9 +278,7 @@ export function DetailSidebar({
                           <span className="child-row-name" title={childLabel}>
                             {childLabel}
                           </span>
-                          <span className="child-row-size">
-                            {formatBytes(child.allocated_bytes)}
-                          </span>
+                          <span className="child-row-size">{formatItemBytes(child)}</span>
                         </button>
                       </li>
                     );

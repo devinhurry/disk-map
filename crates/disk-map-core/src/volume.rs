@@ -42,12 +42,7 @@ pub fn measure_volume_with_ledger(
                         .iter()
                         .find(|c| c.volumes.iter().any(|v| v.device == dev))
                 })
-                .or_else(|| {
-                    ledger
-                        .containers
-                        .iter()
-                        .max_by_key(|c| c.capacity_bytes)
-                });
+                .or_else(|| ledger.containers.iter().max_by_key(|c| c.capacity_bytes));
 
             if let Some(main) = main_container {
                 let total_used = main.capacity_bytes.saturating_sub(main.free_bytes);
@@ -82,21 +77,10 @@ pub fn measure_volume_with_ledger(
     let clamped_scanned = scanned_bytes.min(used_bytes);
     let remaining_used = used_bytes.saturating_sub(clamped_scanned);
 
-    // When scanning a subdirectory (e.g. ~/projects) or when permission errors / exclusions exist,
-    // separate "system & other directories" from "unlocated" cleanly.
-    let is_whole_volume = mount_str == canonical.display().to_string()
-        || canonical.display().to_string() == "/System/Volumes/Data";
-
-    let (unlocated_bytes, system_and_other_bytes) = if is_whole_volume {
-        if has_gaps {
-            let unlocated = remaining_used / 2;
-            (unlocated, remaining_used.saturating_sub(unlocated))
-        } else {
-            (0, remaining_used)
-        }
-    } else {
-        (0, remaining_used)
-    };
+    let _ = has_gaps;
+    // Without a measured APFS ledger, all remaining used space is unlocated.
+    let unlocated_bytes = remaining_used;
+    let system_and_other_bytes = 0;
 
     VolumeSummary {
         volume_mount: mount_str,
@@ -283,10 +267,7 @@ mod macos_ledger {
                         .and_then(|v| v.as_string())
                         .unwrap_or_default()
                         .to_string();
-                    let v_used = v_dict
-                        .get("CapacityInUse")
-                        .and_then(plist_u64)
-                        .unwrap_or(0);
+                    let v_used = v_dict.get("CapacityInUse").and_then(plist_u64).unwrap_or(0);
                     let has_data_role = v_dict
                         .get("Roles")
                         .and_then(|v| v.as_array())

@@ -1,9 +1,10 @@
 import type { Locale } from "../i18n";
 
-export function formatBytes(bytes: number, decimals = 2): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+export function formatBytes(bytes: number | null | undefined, decimals = 2): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "—";
+  if (bytes === 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
+  let value = Math.abs(bytes);
   let idx = 0;
   while (value >= 1000 && idx < units.length - 1) {
     value /= 1000;
@@ -11,7 +12,7 @@ export function formatBytes(bytes: number, decimals = 2): string {
   }
   if (idx === 0) return `${Math.round(value)} B`;
   const formatted = Number(value.toFixed(decimals)).toString();
-  return `${formatted} ${units[idx]}`;
+  return `${bytes < 0 ? "−" : ""}${formatted} ${units[idx]}`;
 }
 
 export function formatPercent(part: number, total: number): string {
@@ -38,4 +39,8 @@ export function formatTimestamp(unixSecs: number): string {
 
 export function formatCount(n: number, locale: Locale = "en"): string {
   return n.toLocaleString(locale);
+}
+
+export function formatItemBytes(item: { allocated_bytes: number; complete: boolean }): string {
+  return !item.complete && item.allocated_bytes === 0 ? "—" : formatBytes(item.allocated_bytes);
 }

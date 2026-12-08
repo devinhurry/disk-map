@@ -153,13 +153,21 @@ mod imp {
                 st.reason = Some("fsevent_ids_wrapped".to_string());
                 continue;
             }
+            if flags
+                & (K_FSEVENT_STREAM_EVENT_FLAG_USER_DROPPED
+                    | K_FSEVENT_STREAM_EVENT_FLAG_KERNEL_DROPPED)
+                != 0
+            {
+                st.needs_full = true;
+                st.reason = Some("events_dropped".into());
+                continue;
+            }
             if flags & K_FSEVENT_STREAM_EVENT_FLAG_ROOT_CHANGED != 0 {
                 st.needs_full = true;
                 st.reason = Some("root_changed".to_string());
                 continue;
             }
-            if flags
-                & (K_FSEVENT_STREAM_EVENT_FLAG_MOUNT | K_FSEVENT_STREAM_EVENT_FLAG_UNMOUNT)
+            if flags & (K_FSEVENT_STREAM_EVENT_FLAG_MOUNT | K_FSEVENT_STREAM_EVENT_FLAG_UNMOUNT)
                 != 0
             {
                 st.needs_full = true;
@@ -185,6 +193,11 @@ mod imp {
                     | K_FSEVENT_STREAM_EVENT_FLAG_USER_DROPPED
                     | K_FSEVENT_STREAM_EVENT_FLAG_KERNEL_DROPPED)
                 != 0;
+            if st.dirty.len() >= 100_000 {
+                st.needs_full = true;
+                st.reason = Some("event_queue_overflow".into());
+                break;
+            }
             st.dirty.push(DirtyPath {
                 path: normalized,
                 recursive,
@@ -238,7 +251,7 @@ mod imp {
                 done: false,
                 needs_full: false,
                 reason: None,
-                latest_id: now_id,
+                latest_id: since_event_id,
                 dirty: Vec::new(),
             }),
             cvar: Condvar::new(),
@@ -335,7 +348,7 @@ mod imp {
         }
 
         let st = env.state.lock().unwrap();
-        let latest = st.latest_id.max(current_event_id());
+        let latest = st.latest_id;
         IncrementalDelta {
             latest_event_id: latest,
             needs_full_rescan: st.needs_full,

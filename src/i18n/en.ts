@@ -1,4 +1,11 @@
 export const en = {
+  port: {
+    logical: "Logical size",
+    permanent: "Permanently delete",
+    permanentWarning: "This bypasses Trash and cannot be undone.",
+    typeName: "Type the complete directory name:",
+    empty: "Refresh to see disk usage",
+  },
   scanMode: {
     full: "Full scan",
     incremental: "Incremental",
@@ -108,7 +115,7 @@ export const en = {
     foldedNote: (levels: number) => `Folded ${levels} single-dominant levels`,
     refreshed: "Refreshed",
     partialStats: "Partial (restricted items)",
-    moveToTrash: "Move to Trash...",
+    moveToTrash: "Delete…",
     expandContents: "Expand contents",
     expandingContents: "Expanding...",
     details: "Details",

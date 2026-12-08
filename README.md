@@ -20,9 +20,9 @@
 
 ## Highlights
 
-- **Seconds to scan, instant to reopen.** Multi-threaded `getattrlistbulk` scanning builds a local snapshot; subsequent opens and refreshes replay macOS `FSEvents` and rescan only changed directories.
+- **Scan once, reopen the latest map.** Multi-threaded `getattrlistbulk` scanning saves one latest map. Opening the app restores it without scanning; Refresh uses macOS `FSEvents` to update changed directories.
 - **Built for deep trees.** Area-adaptive auto depth expands up to 6 levels where space allows, folds single-dominant directory chains (`dev / github.com / fancive`), and surfaces deep hotspots in the sidebar for one-click navigation.
-- **Safe by default.** Supports Reveal in Finder and recoverable Move to Trash with confirmation and system-path guards. Never deletes permanently, and lists permission-blocked paths transparently.
+- **You control deletion.** Choose Trash or permanent deletion and type a directory’s name to confirm. Targets are checked again before deletion; the map subtracts their cached size without rescanning the parent.
 - **Shared CLI engine.** Ships a standalone `disk-map` binary backed by the same incremental cache for scripts and coding agents.
 
 ## Benchmark
@@ -42,15 +42,15 @@ Double-click `run.command` in the project root to run the current local source. 
 
 ### Small-file directory grouping
 
-By default, `.git`, `node_modules`, Python dependencies and common index caches are measured as single directories. Other directories are grouped when they directly contain at least 1,000 files and at least 95% are no larger than 128 KiB. Totals and file/directory counts are retained; internal records are omitted until you open that directory.
+By default, `.git`, `node_modules`, Python dependencies and common index caches are measured as single directories. Other directories are grouped when they directly contain at least 1,000 files and at least 95% are no larger than 128 KiB. Totals and file/directory counts are retained. Known groups omit internal records until opened; other dense directories are folded in the map.
 
-The first measurement still reads subtree metadata using the same parallel native scanner, without a second `du` traversal. Unchanged groups reuse the cache; nested changes update their owning group. Permission errors remain incomplete. This version changes the cache layout, so older snapshots are automatically scanned once again.
+The first measurement still reads subtree metadata using the same parallel native scanner, without a second `du` traversal. Unchanged groups reuse the cache; nested changes update their owning group. Permission errors remain incomplete. This version changes the cache layout, so older snapshots need one fresh scan when you next refresh.
 
 Use `disk-map scan ~/Downloads --no-summarize-small` to retain full directory detail from the CLI.
 
 ### App and CLI
 
-Build this fork from source for small-file grouping (requires macOS, Rust, Node.js 20+, and `pnpm`). Original upstream app and CLI packages remain available at [GitHub Releases](https://github.com/fancive/disk-map/releases).
+Build this fork from source for these features (requires macOS, Rust, Node.js 20+, and `pnpm`). Original upstream app and CLI packages remain available at [GitHub Releases](https://github.com/fancive/disk-map/releases).
 
 ```bash
 pnpm install
@@ -65,7 +65,9 @@ cargo build --release -p disk-map-cli
 ln -sf "$(pwd)/target/release/disk-map" ~/.local/bin/disk-map
 ```
 
-> **Full Disk Access:** To inspect protected macOS locations (Mail, Messages, system containers) when scanning `/System/Volumes/Data`, grant Disk Map Full Disk Access via the top-right `⋯` menu, then run a full rescan.
+> **Full Disk Access:** When using `run.command`, add `/System/Applications/Utilities/Terminal.app` in macOS Privacy & Security → Full Disk Access, then restart the launcher. For an installed app, grant access to Disk Map instead. Refresh after granting access to remeasure previously inaccessible paths.
+
+See [feature parity and limits](docs/FEATURE_PARITY.md) for the mac-treemap port and local reports. Historical benchmark numbers above are from upstream; they are not a new benchmark of this fork.
 
 ## Credits
 

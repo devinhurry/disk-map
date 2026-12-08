@@ -132,6 +132,7 @@ pub struct RawSubdir {
 #[derive(Debug, Clone)]
 pub struct DirDirectScan {
     pub self_allocated_bytes: u64,
+    pub self_logical_bytes: u64,
     pub direct_file_count: u32,
     pub small_file_count: u32,
     pub top_files: Vec<FileEntry>,
@@ -218,8 +219,11 @@ mod macos_bulk {
         buf: &mut [u8],
         hardlinks: &ShardedInodeSet,
         visited_dirs: Option<&ShardedInodeSet>,
+        cancel: Option<&AtomicBool>,
     ) -> DirDirectScan {
+        let started = Instant::now();
         let mut out = DirDirectScan {
+            self_logical_bytes: 0,
             self_allocated_bytes: 0,
             direct_file_count: 0,
             small_file_count: 0,
@@ -278,6 +282,17 @@ mod macos_bulk {
         let mut min_top_bytes: u64 = 0;
 
         loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                || started.elapsed().as_secs() >= 30
+            {
+                out.complete = false;
+                out.errors.push(AccessError {
+                    path: dir_path.display().to_string(),
+                    reason: "interrupted".into(),
+                    detail: "Directory scan stopped or timed out".into(),
+                });
+                break;
+            }
             let ret = unsafe {
                 getattrlistbulk(
                     fd,
@@ -421,6 +436,7 @@ mod macos_bulk {
 
                 match obj_type {
                     VREG => {
+                        out.self_logical_bytes = out.self_logical_bytes.saturating_add(data_len);
                         out.direct_file_count = out.direct_file_count.saturating_add(1);
                         if data_len <= SMALL_FILE_BYTES {
                             out.small_file_count = out.small_file_count.saturating_add(1);
@@ -497,7 +513,9 @@ mod macos_bulk {
         buf: &mut [u8],
         hardlinks: &ShardedInodeSet,
         visited_dirs: Option<&ShardedInodeSet>,
+        cancel: Option<&AtomicBool>,
     ) -> FastSingleDirScan {
+        let started = Instant::now();
         let mut out = FastSingleDirScan {
             complete: true,
             ..FastSingleDirScan::default()
@@ -546,6 +564,17 @@ mod macos_bulk {
         };
 
         loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                || started.elapsed().as_secs() >= 30
+            {
+                out.complete = false;
+                out.errors.push(AccessError {
+                    path: dir_path.display().to_string(),
+                    reason: "interrupted".into(),
+                    detail: "Directory scan stopped or timed out".into(),
+                });
+                break;
+            }
             let ret = unsafe {
                 getattrlistbulk(
                     fd,
@@ -1164,8 +1193,11 @@ mod fallback_scan {
         _buf: &mut [u8],
         hardlinks: &ShardedInodeSet,
         visited_dirs: Option<&ShardedInodeSet>,
+        cancel: Option<&AtomicBool>,
     ) -> DirDirectScan {
+        let started = Instant::now();
         let mut out = DirDirectScan {
+            self_logical_bytes: 0,
             self_allocated_bytes: 0,
             direct_file_count: 0,
             small_file_count: 0,
@@ -1190,6 +1222,18 @@ mod fallback_scan {
             }
         };
         for entry in entries.flatten() {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                || started.elapsed().as_secs() >= 30
+            {
+                out.complete = false;
+                out.errors.push(AccessError {
+                    path: dir_path.display().to_string(),
+                    reason: "interrupted".into(),
+                    detail: "Directory scan stopped or timed out".into(),
+                });
+                break;
+            }
+
             let child_path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             let meta = match fs::symlink_metadata(&child_path) {
@@ -1228,6 +1272,7 @@ mod fallback_scan {
                 });
             } else if ft.is_file() {
                 let alloc = meta.blocks().saturating_mul(512);
+                out.self_logical_bytes = out.self_logical_bytes.saturating_add(meta.len());
                 out.direct_file_count = out.direct_file_count.saturating_add(1);
                 if meta.len() <= SMALL_FILE_BYTES {
                     out.small_file_count = out.small_file_count.saturating_add(1);
@@ -1261,7 +1306,9 @@ mod fallback_scan {
         _buf: &mut [u8],
         hardlinks: &ShardedInodeSet,
         visited_dirs: Option<&ShardedInodeSet>,
+        cancel: Option<&AtomicBool>,
     ) -> FastSingleDirScan {
+        let started = Instant::now();
         let mut out = FastSingleDirScan {
             complete: true,
             ..FastSingleDirScan::default()
@@ -1279,6 +1326,18 @@ mod fallback_scan {
             }
         };
         for entry in entries.flatten() {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                || started.elapsed().as_secs() >= 30
+            {
+                out.complete = false;
+                out.errors.push(AccessError {
+                    path: dir_path.display().to_string(),
+                    reason: "interrupted".into(),
+                    detail: "Directory scan stopped or timed out".into(),
+                });
+                break;
+            }
+
             let child_path = entry.path();
             let meta = match fs::symlink_metadata(&child_path) {
                 Ok(m) => m,
@@ -1416,13 +1475,24 @@ pub fn scan_single_dir(
     hardlinks: &ShardedInodeSet,
     visited_dirs: Option<&ShardedInodeSet>,
 ) -> DirDirectScan {
+    scan_single_dir_cancellable(dir_path, root_dev, buf, hardlinks, visited_dirs, None)
+}
+
+pub fn scan_single_dir_cancellable(
+    dir_path: &Path,
+    root_dev: u64,
+    buf: &mut [u8],
+    hardlinks: &ShardedInodeSet,
+    visited_dirs: Option<&ShardedInodeSet>,
+    cancel: Option<&AtomicBool>,
+) -> DirDirectScan {
     #[cfg(target_os = "macos")]
     {
-        macos_bulk::scan_dir_entries(dir_path, root_dev, buf, hardlinks, visited_dirs)
+        macos_bulk::scan_dir_entries(dir_path, root_dev, buf, hardlinks, visited_dirs, cancel)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        fallback_scan::scan_dir_entries(dir_path, root_dev, buf, hardlinks, visited_dirs)
+        fallback_scan::scan_dir_entries(dir_path, root_dev, buf, hardlinks, visited_dirs, cancel)
     }
 }
 
@@ -1450,14 +1520,22 @@ fn fast_scan_single_dir(
     buf: &mut [u8],
     hardlinks: &ShardedInodeSet,
     visited_dirs: Option<&ShardedInodeSet>,
+    cancel: Option<&AtomicBool>,
 ) -> FastSingleDirScan {
     #[cfg(target_os = "macos")]
     {
-        macos_bulk::fast_scan_single_dir(dir_path, root_dev, buf, hardlinks, visited_dirs)
+        macos_bulk::fast_scan_single_dir(dir_path, root_dev, buf, hardlinks, visited_dirs, cancel)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        fallback_scan::fast_scan_single_dir(dir_path, root_dev, buf, hardlinks, visited_dirs)
+        fallback_scan::fast_scan_single_dir(
+            dir_path,
+            root_dev,
+            buf,
+            hardlinks,
+            visited_dirs,
+            cancel,
+        )
     }
 }
 
@@ -1581,6 +1659,7 @@ pub fn build_live_view_payload(
                 LiveCand::Dir(idx, _) => {
                     let c = &preview.children[idx];
                     tree_children.push(TreemapNodeView {
+                        logical_bytes: None,
                         key: format!("dir:{}", c.node_id),
                         node_id: Some(c.node_id),
                         name: c.name.clone(),
@@ -1604,6 +1683,7 @@ pub fn build_live_view_payload(
                         format!("{}/{}", base_root, f.name)
                     };
                     tree_children.push(TreemapNodeView {
+                        logical_bytes: Some(f.logical_bytes),
                         key: format!("file:0:{}", f.name),
                         node_id: None,
                         name: f.name.clone(),
@@ -1643,6 +1723,7 @@ pub fn build_live_view_payload(
             "零散文件 · 汇总".to_string()
         };
         tree_children.push(TreemapNodeView {
+            logical_bytes: None,
             key: "summary:0".to_string(),
             node_id: None,
             name: label,
@@ -1667,6 +1748,7 @@ pub fn build_live_view_payload(
             continue;
         }
         direct_rows.push(DiskRowItem {
+            logical_bytes: None,
             key: format!("dir:{}", c.node_id),
             node_id: Some(c.node_id),
             name: c.name.clone(),
@@ -1692,6 +1774,7 @@ pub fn build_live_view_payload(
             format!("{}/{}", base_root, f.name)
         };
         let row = DiskRowItem {
+            logical_bytes: Some(f.logical_bytes),
             key: format!("file:0:{}", f.name),
             node_id: None,
             name: f.name.clone(),
@@ -1714,6 +1797,7 @@ pub fn build_live_view_payload(
 
     let current_dir_count = preview.total_dirs.saturating_sub(1);
     let tree = TreemapNodeView {
+        logical_bytes: None,
         key: "dir:0".to_string(),
         node_id: Some(0),
         name: preview.root_name.clone(),
@@ -1730,6 +1814,7 @@ pub fn build_live_view_payload(
     };
 
     ViewPayload {
+        current_logical_bytes: None,
         root_path: preview.root_path.clone(),
         current_node_id: 0,
         current_path: preview.root_path.clone(),
@@ -1908,6 +1993,8 @@ where
     let root_name_str = root_name.clone();
 
     let root_node = DirNode {
+        self_logical_bytes: 0,
+        self_complete: false,
         id: 0,
         parent: None,
         name: root_name,
@@ -2057,6 +2144,7 @@ where
                                 &mut bulk_buf,
                                 &hardlinks,
                                 Some(&visited_dirs),
+                                cancel.as_deref(),
                             );
 
                             if res.allocated_bytes > 0 {
@@ -2186,12 +2274,13 @@ where
                             path,
                             top_slot_idx,
                         } => {
-                            let direct = scan_single_dir(
+                            let direct = scan_single_dir_cancellable(
                                 &path,
                                 root_dev,
                                 &mut bulk_buf,
                                 &hardlinks,
                                 Some(&visited_dirs),
+                                cancel.as_deref(),
                             );
 
                             let dirs_now = scanned_dirs.fetch_add(1, Ordering::Relaxed) + 1;
@@ -2302,6 +2391,8 @@ where
                                         top_slot_idx
                                     };
                                     arena.push(DirNode {
+                                        self_logical_bytes: 0,
+                                        self_complete: false,
                                         id: cid,
                                         parent: Some(node_id),
                                         name: sub.name,
@@ -2346,10 +2437,12 @@ where
                                 }
                                 if let Some(cur) = arena.get_mut(node_id as usize) {
                                     cur.self_allocated_bytes = direct.self_allocated_bytes;
+                                    cur.self_logical_bytes = direct.self_logical_bytes;
                                     cur.direct_file_count = direct.direct_file_count;
                                     cur.self_dir_count = 0;
                                     cur.top_files = direct.top_files;
                                     cur.complete = direct.complete;
+                                    cur.self_complete = direct.complete;
                                     cur.fast_summarized = false;
                                     cur.aggregated = node_id != 0
                                         && summarize_small
@@ -2452,6 +2545,7 @@ where
                 .min(u32::MAX as u64) as u32;
             cur.self_dir_count = bucket.dir_count.load(Ordering::Relaxed);
             cur.complete = bucket.complete.load(Ordering::Relaxed) && !was_cancelled;
+            cur.self_complete = bucket.complete.load(Ordering::Relaxed) && !was_cancelled;
             cur.aggregated = true;
             cur.fast_summarized = true;
             cur.children = Vec::new();
@@ -2470,6 +2564,7 @@ where
     if was_cancelled {
         if let Some(root) = nodes.get_mut(0) {
             root.complete = false;
+            root.self_complete = false;
         }
     }
 
@@ -2478,6 +2573,7 @@ where
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         root_path: canonical.display().to_string(),
         root_dev,
+        volume_uuid: crate::identity::volume_uuid(&canonical),
         fsevent_id,
         scanned_at_unix: now,
         full_verified_at_unix: now,

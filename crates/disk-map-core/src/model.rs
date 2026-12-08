@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::path::Path;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 5;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 7;
 pub const MAX_TOP_FILES_PER_DIR: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +31,8 @@ pub struct DirNode {
     pub ino: u64,
     /// Allocated bytes of direct regular files + directory metadata.
     pub self_allocated_bytes: u64,
+    pub self_logical_bytes: u64,
+    pub self_complete: bool,
     /// Total allocated bytes including all descendant directories.
     pub total_allocated_bytes: u64,
     pub direct_file_count: u32,
@@ -118,6 +120,7 @@ pub struct ScanSnapshot {
     pub schema_version: u32,
     pub root_path: String,
     pub root_dev: u64,
+    pub volume_uuid: Option<[u8; 16]>,
     pub fsevent_id: u64,
     pub scanned_at_unix: i64,
     #[serde(default)]
@@ -168,6 +171,8 @@ pub struct TreemapNodeView {
     pub path: String,
     pub kind: TreeItemKind,
     pub allocated_bytes: u64,
+    #[serde(default)]
+    pub logical_bytes: Option<u64>,
     pub file_count: u64,
     pub dir_count: u64,
     pub mtime_secs: i64,
@@ -187,6 +192,8 @@ pub struct DeepCulprit {
     pub path: String,
     pub kind: TreeItemKind,
     pub allocated_bytes: u64,
+    #[serde(default)]
+    pub logical_bytes: Option<u64>,
     pub share_pct: f64,
     pub file_count: u64,
 }
@@ -199,6 +206,8 @@ pub struct DiskRowItem {
     pub path: String,
     pub kind: TreeItemKind,
     pub allocated_bytes: u64,
+    #[serde(default)]
+    pub logical_bytes: Option<u64>,
     pub share_pct: f64,
     pub file_count: u64,
     pub dir_count: u64,
@@ -217,11 +226,15 @@ pub struct SearchResult {
     pub path: String,
     pub kind: TreeItemKind,
     pub allocated_bytes: u64,
+    #[serde(default)]
+    pub logical_bytes: Option<u64>,
     pub complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ViewPayload {
+    #[serde(default)]
+    pub current_logical_bytes: Option<u64>,
     pub root_path: String,
     pub current_node_id: u32,
     pub current_path: String,
@@ -257,6 +270,19 @@ pub struct ViewPayload {
 }
 
 impl ScanSnapshot {
+    pub fn logical_size(&self, id: u32) -> Option<u64> {
+        let n = self.nodes.get(id as usize)?;
+        if !n.alive || !n.complete || n.fast_summarized {
+            return None;
+        }
+        n.children
+            .iter()
+            .filter(|&&c| self.nodes[c as usize].alive)
+            .try_fold(n.self_logical_bytes, |sum, &c| {
+                self.logical_size(c).map(|bytes| sum.saturating_add(bytes))
+            })
+    }
+
     pub fn node_path(&self, id: u32) -> String {
         let mut parts: Vec<&str> = Vec::new();
         let mut cur = Some(id);
@@ -356,7 +382,7 @@ impl ScanSnapshot {
         let mut total_bytes = node.self_allocated_bytes;
         let mut total_files = node.direct_file_count as u64;
         let mut total_dirs = node.self_dir_count;
-        let mut complete = node.complete;
+        let mut complete = node.self_complete;
 
         for &cid in &node.children {
             if let Some(child) = self.nodes.get(cid as usize) {
@@ -458,6 +484,7 @@ impl ScanSnapshot {
         let root_node = &self.nodes[0];
 
         ViewPayload {
+            current_logical_bytes: self.logical_size(safe_id),
             root_path: self.root_path.clone(),
             current_node_id: safe_id,
             current_path,
@@ -601,6 +628,7 @@ impl ScanSnapshot {
 
         let root_node = &self.nodes[root_id as usize];
         let root_view = TreemapNodeView {
+            logical_bytes: self.logical_size(root_node.id),
             key: format!("dir:{}", root_id),
             node_id: Some(root_id),
             name: root_node.name.clone(),
@@ -735,6 +763,7 @@ impl ScanSnapshot {
 
                             let child_idx = arena.len();
                             arena.push(Some(TreemapNodeView {
+                                logical_bytes: self.logical_size(child_head.id),
                                 key: format!("dir:{}", child_tail_id),
                                 node_id: Some(child_tail_id),
                                 name: display_name,
@@ -774,6 +803,7 @@ impl ScanSnapshot {
                             };
                             let child_idx = arena.len();
                             arena.push(Some(TreemapNodeView {
+                                logical_bytes: Some(f.logical_bytes),
                                 key: format!("file:{}:{}", task.tail_id, f.name),
                                 node_id: None,
                                 name: f.name.clone(),
@@ -826,6 +856,7 @@ impl ScanSnapshot {
                 };
                 let child_idx = arena.len();
                 arena.push(Some(TreemapNodeView {
+                    logical_bytes: None,
                     key: format!("summary:{}", task.tail_id),
                     node_id: None,
                     name: label,
@@ -871,6 +902,7 @@ impl ScanSnapshot {
                     continue;
                 }
                 rows.push(DiskRowItem {
+                    logical_bytes: self.logical_size(c.id),
                     key: format!("dir:{}", cid),
                     node_id: Some(cid),
                     name: c.name.clone(),
@@ -893,6 +925,7 @@ impl ScanSnapshot {
                 format!("{}/{}", base_path, f.name)
             };
             rows.push(DiskRowItem {
+                logical_bytes: Some(f.logical_bytes),
                 key: format!("file:{}:{}", id, f.name),
                 node_id: None,
                 name: f.name.clone(),
@@ -950,6 +983,7 @@ impl ScanSnapshot {
                     format!("{}/{}", ppath, f.name)
                 };
                 DiskRowItem {
+                    logical_bytes: Some(f.logical_bytes),
                     key: format!("file:{}:{}", pid, f.name),
                     node_id: None,
                     name: f.name.clone(),
@@ -1085,6 +1119,7 @@ impl ScanSnapshot {
                     let node = &self.nodes[id as usize];
                     let relative_path = strip_relative_path(&root_path, &full_path);
                     selected.push(DeepCulprit {
+                        logical_bytes: None,
                         key: format!("dir:{}", id),
                         node_id: Some(id),
                         parent_node_id: node.parent.unwrap_or(root_id),
@@ -1117,6 +1152,7 @@ impl ScanSnapshot {
                     }
                     let relative_path = strip_relative_path(&root_path, &full_path);
                     selected.push(DeepCulprit {
+                        logical_bytes: None,
                         key: format!("file:{}:{}", parent_id, f.name),
                         node_id: None,
                         parent_node_id: parent_id,
@@ -1164,6 +1200,7 @@ impl ScanSnapshot {
                 .all(|tok| dir_path_lower.contains(tok.as_str()))
             {
                 results.push(SearchResult {
+                    logical_bytes: self.logical_size(node.id),
                     key: format!("dir:{}", id),
                     node_id: Some(id),
                     parent_node_id: node.parent.unwrap_or(0),
@@ -1191,6 +1228,7 @@ impl ScanSnapshot {
                         format!("{}/{}", dir_path, f.name)
                     };
                     results.push(SearchResult {
+                        logical_bytes: Some(f.logical_bytes),
                         key: format!("file:{}:{}", id, f.name),
                         node_id: None,
                         parent_node_id: id,

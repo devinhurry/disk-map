@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { localizeNodeName, useI18n, type Messages } from "../i18n";
 import type { ResolvedTheme } from "../theme";
 import type { TreemapNodeView } from "../types";
-import { formatBytes, formatCount, formatPercent } from "../utils/format";
+import { formatItemBytes, formatCount, formatPercent } from "../utils/format";
 import { buildNestedTreemapLayout, hitTestLayout, type LayoutBox } from "../utils/squarify";
 
 interface TreemapCanvasProps {
@@ -282,7 +282,7 @@ export function TreemapCanvas({
       if (box.isContainer) {
         // Compact header strip on container top edge: "FolderName  15 GB"
         const padX = box.depth <= 2 ? 8 : 6;
-        const sizeLabel = formatBytes(box.node.allocated_bytes);
+        const sizeLabel = formatItemBytes(box.node);
         const fontSize = box.depth === 1 ? 12.5 : box.depth === 2 ? 11.75 : 11;
         ctx.font = `400 ${fontSize - 0.5}px ${FONT_STACK}`;
         const sizeWidth = ctx.measureText(sizeLabel).width;
@@ -318,7 +318,7 @@ export function TreemapCanvas({
         if (h >= 42) {
           ctx.font = `400 ${sizeFontSize}px ${FONT_STACK}`;
           ctx.fillStyle = labelColors.sub;
-          const sizeStr = formatBytes(box.node.allocated_bytes);
+          const sizeStr = formatItemBytes(box.node);
           ctx.fillText(fitText(ctx, sizeStr, w - padX * 2), x + padX, startY + titleSize + 5);
         }
       }
@@ -406,7 +406,7 @@ export function TreemapCanvas({
                   )}
                 </div>
                 <div className="tooltip-meta">
-                  <span>{formatBytes(hoveredBox.node.allocated_bytes)}</span>
+                  <span>{formatItemBytes(hoveredBox.node)}</span>
                   <span>{formatPercent(hoveredBox.node.allocated_bytes, root.allocated_bytes)}</span>
                   <span>
                     {messages.treemap.fileCount(

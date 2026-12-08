@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { localizeNodeName, useI18n } from "../i18n";
 import type { ApfsVolumeEntry, DiskRowItem, PhysicalLedger } from "../types";
-import { formatBytes, formatCount, formatPercent, formatTimestamp } from "../utils/format";
+import { formatBytes, formatItemBytes, formatCount, formatPercent, formatTimestamp } from "../utils/format";
 
 interface DiskDetailsViewProps {
   directRows: DiskRowItem[];
@@ -288,7 +288,7 @@ export function DiskDetailsView({
                         </span>
                       </div>
                     </td>
-                    <td className="col-num">{formatBytes(row.allocated_bytes)}</td>
+                    <td className="col-num">{formatItemBytes(row)}</td>
                     <td className="col-bar">
                       <div className="share-bar-wrap">
                         <div className="share-bar-track">

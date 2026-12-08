@@ -2094,3 +2094,26 @@ input {
     padding-top: 18px;
   }
 }
+
+.delete-name-label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 16px 0;
+  font-size: 13px;
+}
+.delete-name-label input {
+  border: 1px solid var(--border-color, #aaa);
+  border-radius: 6px;
+  padding: 9px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+.permanent-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0;
+  font-size: 13px;
+}
