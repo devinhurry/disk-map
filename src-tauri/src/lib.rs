@@ -1,9 +1,10 @@
 use disk_map_core::{
-    apply_path_removed, default_cache_dir, expand_node_subtree, load_snapshot,
-    measure_volume_with_ledger, move_to_trash, open_full_disk_access_settings,
-    probe_physical_ledger, refresh_subtree, render_offline_html, reveal_in_finder, run_full_scan,
-    run_incremental_scan, save_snapshot, AccessError, DeepCulprit, PhysicalLedger, ScanOptions,
-    ScanSnapshot, SearchResult, TrashPreflight, ViewPayload,
+    apply_path_removed, build_live_view_payload, default_cache_dir, expand_node_subtree,
+    load_snapshot, measure_volume_with_ledger, move_to_trash, open_full_disk_access_settings,
+    probe_physical_ledger, refresh_subtree, render_offline_html, reveal_in_finder,
+    run_full_scan_with_live, run_incremental_scan_with_live, save_snapshot, AccessError,
+    DeepCulprit, LiveScanPreview, PhysicalLedger, ScanOptions, ScanSnapshot, SearchResult,
+    TrashPreflight, ViewPayload,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,6 +54,58 @@ impl Drop for ActiveCancelGuard {
     }
 }
 
+fn get_or_probe_ledger(
+    root_path: &str,
+    ledger_cache: &LedgerCacheSlot,
+    force_refresh_ledger: bool,
+) -> Option<PhysicalLedger> {
+    let mut guard = ledger_cache.lock().unwrap();
+    let reuse = if !force_refresh_ledger {
+        guard.as_ref().and_then(|(cached_root, cached_ledger, ts)| {
+            if cached_root == root_path && ts.elapsed() < LEDGER_CACHE_TTL {
+                Some(cached_ledger.clone())
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    match reuse {
+        Some(cached) => cached,
+        None => {
+            let fresh = probe_physical_ledger(Path::new(root_path));
+            *guard = Some((root_path.to_string(), fresh.clone(), Instant::now()));
+            fresh
+        }
+    }
+}
+
+fn make_live_emitter(
+    app: AppHandle,
+    root_path: PathBuf,
+    ledger: Option<PhysicalLedger>,
+    include_cloud: bool,
+    summarize_small: bool,
+) -> impl Fn(LiveScanPreview) + Send + Sync {
+    move |preview: LiveScanPreview| {
+        let vol = measure_volume_with_ledger(
+            &root_path,
+            preview.total_allocated_bytes,
+            true,
+            ledger.as_ref(),
+        );
+        let live_view = build_live_view_payload(
+            &preview,
+            vol,
+            ledger.clone(),
+            include_cloud,
+            summarize_small,
+        );
+        let _ = app.emit("disk-map://live-view", &live_view);
+    }
+}
+
 fn build_view_from_snapshot(
     snap: &ScanSnapshot,
     node_id: u32,
@@ -60,28 +113,7 @@ fn build_view_from_snapshot(
     ledger_cache: &LedgerCacheSlot,
     force_refresh_ledger: bool,
 ) -> ViewPayload {
-    let ledger = {
-        let mut guard = ledger_cache.lock().unwrap();
-        let reuse = if !force_refresh_ledger {
-            guard.as_ref().and_then(|(cached_root, cached_ledger, ts)| {
-                if cached_root == &snap.root_path && ts.elapsed() < LEDGER_CACHE_TTL {
-                    Some(cached_ledger.clone())
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        };
-        match reuse {
-            Some(cached) => cached,
-            None => {
-                let fresh = probe_physical_ledger(Path::new(&snap.root_path));
-                *guard = Some((snap.root_path.clone(), fresh.clone(), Instant::now()));
-                fresh
-            }
-        }
-    };
+    let ledger = get_or_probe_ledger(&snap.root_path, ledger_cache, force_refresh_ledger);
 
     let root = &snap.nodes[0];
     let has_gaps = !snap.errors.is_empty() || !snap.excluded_paths.is_empty();
@@ -132,22 +164,63 @@ async fn open_root(
                     build_view_from_snapshot(&cached, 0, max_depth, &ledger_cache, false);
                 let _ = app.emit("disk-map://cached-view", &cached_view);
 
+                let live_ledger = get_or_probe_ledger(&cached.root_path, &ledger_cache, false);
+                let live_cb = make_live_emitter(
+                    app.clone(),
+                    PathBuf::from(&cached.root_path),
+                    live_ledger,
+                    opts.include_cloud,
+                    opts.summarize_small,
+                );
                 let app_prog = app.clone();
-                run_incremental_scan(&mut cached, &opts, move |p| {
-                    let _ = app_prog.emit("disk-map://scan-progress", &p);
-                })?;
+                run_incremental_scan_with_live(
+                    &mut cached,
+                    &opts,
+                    move |p| {
+                        let _ = app_prog.emit("disk-map://scan-progress", &p);
+                    },
+                    live_cb,
+                )?;
                 cached
             } else {
+                let root_str = canonical.display().to_string();
+                let live_ledger = get_or_probe_ledger(&root_str, &ledger_cache, false);
+                let live_cb = make_live_emitter(
+                    app.clone(),
+                    canonical.clone(),
+                    live_ledger,
+                    opts.include_cloud,
+                    opts.summarize_small,
+                );
                 let app_prog = app.clone();
-                run_full_scan(&canonical, &opts, move |p| {
-                    let _ = app_prog.emit("disk-map://scan-progress", &p);
-                })?
+                run_full_scan_with_live(
+                    &canonical,
+                    &opts,
+                    move |p| {
+                        let _ = app_prog.emit("disk-map://scan-progress", &p);
+                    },
+                    live_cb,
+                )?
             }
         } else {
+            let root_str = canonical.display().to_string();
+            let live_ledger = get_or_probe_ledger(&root_str, &ledger_cache, false);
+            let live_cb = make_live_emitter(
+                app.clone(),
+                canonical.clone(),
+                live_ledger,
+                opts.include_cloud,
+                opts.summarize_small,
+            );
             let app_prog = app.clone();
-            run_full_scan(&canonical, &opts, move |p| {
-                let _ = app_prog.emit("disk-map://scan-progress", &p);
-            })?
+            run_full_scan_with_live(
+                &canonical,
+                &opts,
+                move |p| {
+                    let _ = app_prog.emit("disk-map://scan-progress", &p);
+                },
+                live_cb,
+            )?
         };
 
         if !snap.cancelled {
@@ -190,10 +263,23 @@ async fn refresh_incremental(
             summarize_small: summarize_small.unwrap_or(snap.summarize_small),
             ..ScanOptions::default()
         };
+        let live_ledger = get_or_probe_ledger(&snap.root_path, &ledger_cache, false);
+        let live_cb = make_live_emitter(
+            app.clone(),
+            PathBuf::from(&snap.root_path),
+            live_ledger,
+            opts.include_cloud,
+            opts.summarize_small,
+        );
         let app_prog = app.clone();
-        run_incremental_scan(&mut snap, &opts, move |p| {
-            let _ = app_prog.emit("disk-map://scan-progress", &p);
-        })?;
+        run_incremental_scan_with_live(
+            &mut snap,
+            &opts,
+            move |p| {
+                let _ = app_prog.emit("disk-map://scan-progress", &p);
+            },
+            live_cb,
+        )?;
         if !snap.cancelled {
             let _ = save_snapshot(&cache_dir, &snap);
         }
@@ -241,10 +327,23 @@ async fn refresh_full(
             summarize_small: summarize_small.unwrap_or(prev_summarize_small),
             ..ScanOptions::default()
         };
+        let live_ledger = get_or_probe_ledger(&root_path, &ledger_cache, false);
+        let live_cb = make_live_emitter(
+            app.clone(),
+            PathBuf::from(&root_path),
+            live_ledger,
+            opts.include_cloud,
+            opts.summarize_small,
+        );
         let app_prog = app.clone();
-        let snap = run_full_scan(Path::new(&root_path), &opts, move |p| {
-            let _ = app_prog.emit("disk-map://scan-progress", &p);
-        })?;
+        let snap = run_full_scan_with_live(
+            Path::new(&root_path),
+            &opts,
+            move |p| {
+                let _ = app_prog.emit("disk-map://scan-progress", &p);
+            },
+            live_cb,
+        )?;
         if !snap.cancelled {
             let _ = save_snapshot(&cache_dir, &snap);
         }

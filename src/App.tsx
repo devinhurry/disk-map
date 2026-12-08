@@ -187,6 +187,16 @@ export function App() {
         setView(cached);
         setSelectedNode((prev) => prev ?? pickDefaultSelection(cached));
       },
+      onLiveView: (live) => {
+        setView((prev) =>
+          !prev || prev.current_node_id === 0 || prev.root_path !== live.root_path ? live : prev,
+        );
+        setSelectedNode((prev) =>
+          prev
+            ? (findNodeByKey(live.tree, prev.key) ?? pickDefaultSelection(live))
+            : pickDefaultSelection(live),
+        );
+      },
       onProgress: (p) => setProgress(p),
     }).then((fn) => {
       cleanup = fn;

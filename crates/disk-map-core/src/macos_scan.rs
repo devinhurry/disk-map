@@ -1,6 +1,7 @@
 use crate::model::{
-    AccessError, DirNode, ExcludedEntry, FileEntry, ScanMode, ScanProgress, ScanSnapshot,
-    MAX_TOP_FILES_PER_DIR, SNAPSHOT_SCHEMA_VERSION,
+    AccessError, BreadcrumbItem, DirNode, DiskRowItem, ExcludedEntry, FileEntry, PhysicalLedger,
+    ScanMode, ScanProgress, ScanSnapshot, TreeItemKind, TreemapNodeView, ViewPayload,
+    VolumeSummary, MAX_TOP_FILES_PER_DIR, SNAPSHOT_SCHEMA_VERSION,
 };
 use crate::policy::{
     build_exclusions, exclusion_reason, is_known_small_file_component, should_aggregate_dir,
@@ -13,7 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// 64-way sharded inode set for low-contention hardlink and visited-dir tracking
@@ -1484,8 +1485,285 @@ pub fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+#[derive(Debug, Clone)]
+pub struct LiveTopEntry {
+    pub node_id: u32,
+    pub name: String,
+    pub path: String,
+    pub allocated_bytes: u64,
+    pub file_count: u64,
+    pub dir_count: u64,
+    pub aggregated: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LiveScanPreview {
+    pub root_path: String,
+    pub root_name: String,
+    pub root_self_bytes: u64,
+    pub total_allocated_bytes: u64,
+    pub total_dirs: u64,
+    pub total_files: u64,
+    pub error_count: usize,
+    pub elapsed_ms: u64,
+    pub children: Vec<LiveTopEntry>,
+    pub root_top_files: Vec<FileEntry>,
+}
+
+/// Convert a progressive `LiveScanPreview` into a valid depth-1 `ViewPayload` so the UI can
+/// render a live Space Map during a full scan using the exact same `ViewPayload` schema.
+pub fn build_live_view_payload(
+    preview: &LiveScanPreview,
+    volume: VolumeSummary,
+    ledger: Option<PhysicalLedger>,
+    include_cloud: bool,
+    summarize_small: bool,
+) -> ViewPayload {
+    #[derive(Clone, Copy)]
+    enum LiveCand {
+        Dir(usize, u64),
+        File(usize, u64),
+    }
+
+    let base_root = preview.root_path.trim_end_matches('/');
+    let mut candidates: Vec<LiveCand> =
+        Vec::with_capacity(preview.children.len() + preview.root_top_files.len());
+    for (idx, child) in preview.children.iter().enumerate() {
+        if child.allocated_bytes > 0 {
+            candidates.push(LiveCand::Dir(idx, child.allocated_bytes));
+        }
+    }
+    let mut top_files_sum = 0u64;
+    for (idx, f) in preview.root_top_files.iter().enumerate() {
+        if f.allocated_bytes > 0 {
+            top_files_sum = top_files_sum.saturating_add(f.allocated_bytes);
+            candidates.push(LiveCand::File(idx, f.allocated_bytes));
+        }
+    }
+    candidates.sort_unstable_by(|a, b| {
+        let sa = match a {
+            LiveCand::Dir(_, s) | LiveCand::File(_, s) => *s,
+        };
+        let sb = match b {
+            LiveCand::Dir(_, s) | LiveCand::File(_, s) => *s,
+        };
+        sb.cmp(&sa)
+    });
+
+    const MAX_LIVE_ITEMS: usize = 48;
+    let min_bytes = ((preview.total_allocated_bytes as f64) * 0.002) as u64;
+    let mut other_bytes = preview.root_self_bytes.saturating_sub(top_files_sum);
+    let mut other_files = 0u64;
+    let mut other_dirs = 0u64;
+    let mut tree_children: Vec<TreemapNodeView> = Vec::with_capacity(candidates.len().min(MAX_LIVE_ITEMS) + 1);
+
+    for cand in candidates {
+        let size = match cand {
+            LiveCand::Dir(_, s) | LiveCand::File(_, s) => s,
+        };
+        let keep = tree_children.len() < MAX_LIVE_ITEMS
+            && (size >= min_bytes || tree_children.len() < 4);
+        if keep {
+            match cand {
+                LiveCand::Dir(idx, _) => {
+                    let c = &preview.children[idx];
+                    tree_children.push(TreemapNodeView {
+                        key: format!("dir:{}", c.node_id),
+                        node_id: Some(c.node_id),
+                        name: c.name.clone(),
+                        folded_segments: Vec::new(),
+                        path: c.path.clone(),
+                        kind: TreeItemKind::Directory,
+                        allocated_bytes: c.allocated_bytes,
+                        file_count: c.file_count,
+                        dir_count: c.dir_count,
+                        mtime_secs: 0,
+                        complete: false,
+                        aggregated: c.aggregated,
+                        children: Vec::new(),
+                    });
+                }
+                LiveCand::File(idx, _) => {
+                    let f = &preview.root_top_files[idx];
+                    let fpath = if base_root.is_empty() {
+                        format!("/{}", f.name)
+                    } else {
+                        format!("{}/{}", base_root, f.name)
+                    };
+                    tree_children.push(TreemapNodeView {
+                        key: format!("file:0:{}", f.name),
+                        node_id: None,
+                        name: f.name.clone(),
+                        folded_segments: Vec::new(),
+                        path: fpath,
+                        kind: TreeItemKind::File,
+                        allocated_bytes: f.allocated_bytes,
+                        file_count: 1,
+                        dir_count: 0,
+                        mtime_secs: f.mtime_secs,
+                        complete: true,
+                        aggregated: false,
+                        children: Vec::new(),
+                    });
+                }
+            }
+        } else {
+            match cand {
+                LiveCand::Dir(idx, s) => {
+                    let c = &preview.children[idx];
+                    other_bytes = other_bytes.saturating_add(s);
+                    other_files = other_files.saturating_add(c.file_count);
+                    other_dirs = other_dirs.saturating_add(1).saturating_add(c.dir_count);
+                }
+                LiveCand::File(_, s) => {
+                    other_bytes = other_bytes.saturating_add(s);
+                    other_files = other_files.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    if other_bytes > 0 && (other_bytes >= min_bytes || tree_children.is_empty()) {
+        let label = if other_dirs > 0 {
+            "其余项目 · 汇总".to_string()
+        } else {
+            "零散文件 · 汇总".to_string()
+        };
+        tree_children.push(TreemapNodeView {
+            key: "summary:0".to_string(),
+            node_id: None,
+            name: label,
+            folded_segments: Vec::new(),
+            path: preview.root_path.clone(),
+            kind: TreeItemKind::Summary,
+            allocated_bytes: other_bytes,
+            file_count: other_files,
+            dir_count: other_dirs,
+            mtime_secs: 0,
+            complete: false,
+            aggregated: false,
+            children: Vec::new(),
+        });
+    }
+
+    let denom = preview.total_allocated_bytes.max(1) as f64;
+    let mut direct_rows: Vec<DiskRowItem> =
+        Vec::with_capacity(preview.children.len() + preview.root_top_files.len());
+    for c in &preview.children {
+        if c.allocated_bytes == 0 {
+            continue;
+        }
+        direct_rows.push(DiskRowItem {
+            key: format!("dir:{}", c.node_id),
+            node_id: Some(c.node_id),
+            name: c.name.clone(),
+            path: c.path.clone(),
+            kind: TreeItemKind::Directory,
+            allocated_bytes: c.allocated_bytes,
+            share_pct: (c.allocated_bytes as f64 / denom) * 100.0,
+            file_count: c.file_count,
+            dir_count: c.dir_count,
+            mtime_secs: 0,
+            complete: false,
+            aggregated: c.aggregated,
+        });
+    }
+    let mut largest_files: Vec<DiskRowItem> = Vec::with_capacity(preview.root_top_files.len());
+    for f in &preview.root_top_files {
+        if f.allocated_bytes == 0 {
+            continue;
+        }
+        let fpath = if base_root.is_empty() {
+            format!("/{}", f.name)
+        } else {
+            format!("{}/{}", base_root, f.name)
+        };
+        let row = DiskRowItem {
+            key: format!("file:0:{}", f.name),
+            node_id: None,
+            name: f.name.clone(),
+            path: fpath,
+            kind: TreeItemKind::File,
+            allocated_bytes: f.allocated_bytes,
+            share_pct: (f.allocated_bytes as f64 / denom) * 100.0,
+            file_count: 1,
+            dir_count: 0,
+            mtime_secs: f.mtime_secs,
+            complete: true,
+            aggregated: false,
+        };
+        direct_rows.push(row.clone());
+        largest_files.push(row);
+    }
+    direct_rows.sort_unstable_by(|a, b| b.allocated_bytes.cmp(&a.allocated_bytes));
+    direct_rows.truncate(200);
+    largest_files.sort_unstable_by(|a, b| b.allocated_bytes.cmp(&a.allocated_bytes));
+
+    let current_dir_count = preview.total_dirs.saturating_sub(1);
+    let tree = TreemapNodeView {
+        key: "dir:0".to_string(),
+        node_id: Some(0),
+        name: preview.root_name.clone(),
+        folded_segments: Vec::new(),
+        path: preview.root_path.clone(),
+        kind: TreeItemKind::Directory,
+        allocated_bytes: preview.total_allocated_bytes,
+        file_count: preview.total_files,
+        dir_count: current_dir_count,
+        mtime_secs: 0,
+        complete: false,
+        aggregated: false,
+        children: tree_children,
+    };
+
+    ViewPayload {
+        root_path: preview.root_path.clone(),
+        current_node_id: 0,
+        current_path: preview.root_path.clone(),
+        current_name: preview.root_name.clone(),
+        current_allocated_bytes: preview.total_allocated_bytes,
+        current_file_count: preview.total_files,
+        current_dir_count,
+        current_mtime_secs: 0,
+        current_complete: false,
+        breadcrumbs: vec![BreadcrumbItem {
+            id: 0,
+            name: preview.root_name.clone(),
+            path: preview.root_path.clone(),
+        }],
+        volume,
+        tree,
+        direct_rows,
+        largest_files,
+        deep_culprits: Vec::new(),
+        error_count: preview.error_count,
+        last_mode: ScanMode::Full,
+        last_duration_ms: preview.elapsed_ms,
+        last_dirty_dirs: preview.total_dirs as usize,
+        scanned_at_unix: unix_now(),
+        total_dirs: preview.total_dirs,
+        total_files: preview.total_files,
+        cancelled: false,
+        include_cloud,
+        summarize_small,
+        excluded_paths: Vec::new(),
+        ledger,
+    }
+}
+
+struct TopBranchSlot {
+    node_id: u32,
+    name: String,
+    path: String,
+    aggregated: bool,
+    bytes: AtomicU64,
+    files: AtomicU64,
+    dirs: AtomicU64,
+}
+
 struct FastAggBucket {
     node_id: u32,
+    top_slot_idx: Option<usize>,
     allocated_bytes: AtomicU64,
     file_count: AtomicU64,
     dir_count: AtomicU64,
@@ -1496,11 +1774,81 @@ enum Job {
     Normal {
         node_id: u32,
         path: PathBuf,
+        top_slot_idx: Option<usize>,
     },
     FastDir {
         bucket: Arc<FastAggBucket>,
         path: PathBuf,
     },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maybe_emit_live<L>(
+    dirs_now: u64,
+    files_now: u64,
+    bytes_now: u64,
+    error_count: &AtomicU64,
+    started: Instant,
+    root_path: &str,
+    root_name: &str,
+    root_self_bytes: &AtomicU64,
+    root_top_files: &OnceLock<Vec<FileEntry>>,
+    top_slots: &OnceLock<Vec<TopBranchSlot>>,
+    last_live_emit: &Mutex<Instant>,
+    live_cb: &L,
+) where
+    L: Fn(LiveScanPreview),
+{
+    if bytes_now == 0 {
+        return;
+    }
+    let Some(slots) = top_slots.get() else {
+        return;
+    };
+    let should_emit = match last_live_emit.try_lock() {
+        Ok(mut last) if last.elapsed().as_millis() >= 500 => {
+            *last = Instant::now();
+            true
+        }
+        _ => false,
+    };
+    if !should_emit {
+        return;
+    }
+
+    let mut children = Vec::with_capacity(slots.len());
+    let mut children_bytes_sum = 0u64;
+    for s in slots {
+        let b = s.bytes.load(Ordering::Relaxed);
+        children_bytes_sum = children_bytes_sum.saturating_add(b);
+        children.push(LiveTopEntry {
+            node_id: s.node_id,
+            name: s.name.clone(),
+            path: s.path.clone(),
+            allocated_bytes: b,
+            file_count: s.files.load(Ordering::Relaxed),
+            dir_count: s.dirs.load(Ordering::Relaxed),
+            aggregated: s.aggregated,
+        });
+    }
+    let root_self = root_self_bytes.load(Ordering::Relaxed);
+    let total_bytes = root_self.saturating_add(children_bytes_sum);
+    if total_bytes == 0 {
+        return;
+    }
+    let top_files = root_top_files.get().cloned().unwrap_or_default();
+    live_cb(LiveScanPreview {
+        root_path: root_path.to_string(),
+        root_name: root_name.to_string(),
+        root_self_bytes: root_self,
+        total_allocated_bytes: total_bytes,
+        total_dirs: dirs_now,
+        total_files: files_now,
+        error_count: error_count.load(Ordering::Relaxed) as usize,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        children,
+        root_top_files: top_files,
+    });
 }
 
 /// Full parallel scan of `root_path` using macOS `getattrlistbulk`.
@@ -1513,6 +1861,22 @@ pub fn scan_full<F>(
 where
     F: Fn(ScanProgress) + Send + Sync,
 {
+    scan_full_with_live(root_path, options, fsevent_id, progress_cb, |_| {})
+}
+
+/// Full parallel scan of `root_path` using macOS `getattrlistbulk`, emitting throttled
+/// lock-free top-level `LiveScanPreview` snapshots every ~500ms while scanning.
+pub fn scan_full_with_live<F, L>(
+    root_path: &Path,
+    options: &ScanOptions,
+    fsevent_id: u64,
+    progress_cb: F,
+    live_cb: L,
+) -> Result<ScanSnapshot, String>
+where
+    F: Fn(ScanProgress) + Send + Sync,
+    L: Fn(LiveScanPreview) + Send + Sync,
+{
     let started = Instant::now();
     let canonical = std::fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
     let root_meta = std::fs::symlink_metadata(&canonical)
@@ -1522,11 +1886,13 @@ where
     }
     let root_dev = root_meta.dev();
     let root_ino = root_meta.ino();
+    let root_path_str = canonical.display().to_string();
     let root_name = canonical
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| canonical.display().to_string());
+        .unwrap_or_else(|| root_path_str.clone());
+    let root_name_str = root_name.clone();
 
     let root_node = DirNode {
         id: 0,
@@ -1573,10 +1939,15 @@ where
     let skipped_symlinks = Arc::new(AtomicU64::new(0));
     let hardlink_dedup = Arc::new(AtomicU64::new(0));
 
+    let top_slots: Arc<OnceLock<Vec<TopBranchSlot>>> = Arc::new(OnceLock::new());
+    let root_self_bytes = Arc::new(AtomicU64::new(0));
+    let root_top_files: Arc<OnceLock<Vec<FileEntry>>> = Arc::new(OnceLock::new());
+
     let injector = Arc::new(Injector::<Job>::new());
     injector.push(Job::Normal {
         node_id: 0,
         path: canonical.clone(),
+        top_slot_idx: None,
     });
     let pending = Arc::new(AtomicUsize::new(1));
 
@@ -1584,7 +1955,11 @@ where
     let mut workers: Vec<Worker<Job>> = (0..num_workers).map(|_| Worker::new_fifo()).collect();
     let stealers: Arc<Vec<_>> = Arc::new(workers.iter().map(|w| w.stealer()).collect());
     let last_emit = Arc::new(Mutex::new(Instant::now()));
+    let last_live_emit = Arc::new(Mutex::new(Instant::now()));
     let progress_ref = &progress_cb;
+    let live_ref = &live_cb;
+    let root_path_ref = root_path_str.as_str();
+    let root_name_ref = root_name_str.as_str();
 
     std::thread::scope(|scope| {
         for _ in 0..num_workers {
@@ -1607,7 +1982,11 @@ where
             let skipped_other_volumes = Arc::clone(&skipped_other_volumes);
             let skipped_symlinks = Arc::clone(&skipped_symlinks);
             let hardlink_dedup = Arc::clone(&hardlink_dedup);
+            let top_slots = Arc::clone(&top_slots);
+            let root_self_bytes = Arc::clone(&root_self_bytes);
+            let root_top_files = Arc::clone(&root_top_files);
             let last_emit = Arc::clone(&last_emit);
+            let last_live_emit = Arc::clone(&last_live_emit);
             let cancel = options.cancel.clone();
 
             scope.spawn(move || {
@@ -1678,6 +2057,24 @@ where
                             }
                             if !res.complete {
                                 bucket.complete.store(false, Ordering::Relaxed);
+                            }
+
+                            if let Some(slot_idx) = bucket.top_slot_idx {
+                                if let Some(slots) = top_slots.get() {
+                                    if let Some(slot) = slots.get(slot_idx) {
+                                        if res.allocated_bytes > 0 {
+                                            slot.bytes
+                                                .fetch_add(res.allocated_bytes, Ordering::Relaxed);
+                                        }
+                                        if res.file_count > 0 {
+                                            slot.files
+                                                .fetch_add(res.file_count, Ordering::Relaxed);
+                                        }
+                                        if sub_count > 0 {
+                                            slot.dirs.fetch_add(sub_count, Ordering::Relaxed);
+                                        }
+                                    }
+                                }
                             }
 
                             let dirs_now = scanned_dirs.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1751,8 +2148,28 @@ where
                                     }
                                 }
                             }
+                            if dirs_now % 32 == 0 || dirs_now <= 16 {
+                                maybe_emit_live(
+                                    dirs_now,
+                                    files_now,
+                                    bytes_now,
+                                    &error_count,
+                                    started,
+                                    root_path_ref,
+                                    root_name_ref,
+                                    &root_self_bytes,
+                                    &root_top_files,
+                                    &top_slots,
+                                    &last_live_emit,
+                                    live_ref,
+                                );
+                            }
                         }
-                        Job::Normal { node_id, path } => {
+                        Job::Normal {
+                            node_id,
+                            path,
+                            top_slot_idx,
+                        } => {
                             let direct = scan_single_dir(
                                 &path,
                                 root_dev,
@@ -1809,8 +2226,42 @@ where
                                 kept_subdirs.push(sub);
                             }
 
+                            if node_id == 0 {
+                                root_self_bytes
+                                    .store(direct.self_allocated_bytes, Ordering::Relaxed);
+                                let _ = root_top_files.set(direct.top_files.clone());
+                            } else if let Some(slot_idx) = top_slot_idx {
+                                if let Some(slots) = top_slots.get() {
+                                    if let Some(slot) = slots.get(slot_idx) {
+                                        if direct.self_allocated_bytes > 0 {
+                                            slot.bytes.fetch_add(
+                                                direct.self_allocated_bytes,
+                                                Ordering::Relaxed,
+                                            );
+                                        }
+                                        if direct.direct_file_count > 0 {
+                                            slot.files.fetch_add(
+                                                direct.direct_file_count as u64,
+                                                Ordering::Relaxed,
+                                            );
+                                        }
+                                        if !kept_subdirs.is_empty() {
+                                            slot.dirs.fetch_add(
+                                                kept_subdirs.len() as u64,
+                                                Ordering::Relaxed,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+
                             let mut new_jobs: Vec<Job> = Vec::with_capacity(kept_subdirs.len());
                             let mut new_buckets: Vec<Arc<FastAggBucket>> = Vec::new();
+                            let mut init_top_slots = if node_id == 0 {
+                                Some(Vec::with_capacity(kept_subdirs.len()))
+                            } else {
+                                None
+                            };
                             {
                                 let mut arena = nodes.lock().unwrap();
                                 let mut child_ids = Vec::with_capacity(kept_subdirs.len());
@@ -1818,6 +2269,22 @@ where
                                     let is_fast = summarize_small
                                         && is_known_small_file_component(&sub.name);
                                     let cid = arena.len() as u32;
+                                    let child_top_slot = if let Some(ref mut slots) = init_top_slots
+                                    {
+                                        let slot_idx = slots.len();
+                                        slots.push(TopBranchSlot {
+                                            node_id: cid,
+                                            name: sub.name.clone(),
+                                            path: sub.path.display().to_string(),
+                                            aggregated: is_fast,
+                                            bytes: AtomicU64::new(0),
+                                            files: AtomicU64::new(0),
+                                            dirs: AtomicU64::new(0),
+                                        });
+                                        Some(slot_idx)
+                                    } else {
+                                        top_slot_idx
+                                    };
                                     arena.push(DirNode {
                                         id: cid,
                                         parent: Some(node_id),
@@ -1842,6 +2309,7 @@ where
                                     if is_fast {
                                         let bucket = Arc::new(FastAggBucket {
                                             node_id: cid,
+                                            top_slot_idx: child_top_slot,
                                             allocated_bytes: AtomicU64::new(0),
                                             file_count: AtomicU64::new(0),
                                             dir_count: AtomicU64::new(0),
@@ -1856,6 +2324,7 @@ where
                                         new_jobs.push(Job::Normal {
                                             node_id: cid,
                                             path: sub.path,
+                                            top_slot_idx: child_top_slot,
                                         });
                                     }
                                 }
@@ -1875,6 +2344,10 @@ where
                                         );
                                     cur.children = child_ids;
                                 }
+                            }
+                            // Publish lock-free top-level slots BEFORE pushing child jobs.
+                            if let Some(slots) = init_top_slots {
+                                let _ = top_slots.set(slots);
                             }
                             if !new_buckets.is_empty() {
                                 fast_buckets.lock().unwrap().extend(new_buckets);
@@ -1916,6 +2389,22 @@ where
                                         });
                                     }
                                 }
+                            }
+                            if dirs_now % 32 == 0 || dirs_now <= 16 {
+                                maybe_emit_live(
+                                    dirs_now,
+                                    files_now,
+                                    bytes_now,
+                                    &error_count,
+                                    started,
+                                    root_path_ref,
+                                    root_name_ref,
+                                    &root_self_bytes,
+                                    &root_top_files,
+                                    &top_slots,
+                                    &last_live_emit,
+                                    live_ref,
+                                );
                             }
                         }
                     }

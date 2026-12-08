@@ -1,6 +1,7 @@
 use crate::fsevents::{self, DirtyPath};
 use crate::macos_scan::{
-    fast_sum_subtree, scan_full, scan_single_dir, unix_now, ScanOptions, ShardedInodeSet,
+    fast_sum_subtree, scan_full_with_live, scan_single_dir, unix_now, LiveScanPreview, ScanOptions,
+    ShardedInodeSet,
 };
 use crate::model::{AccessError, DirNode, ExcludedEntry, ScanMode, ScanProgress, ScanSnapshot};
 use crate::policy::{
@@ -22,8 +23,22 @@ pub fn run_full_scan<F>(
 where
     F: Fn(ScanProgress) + Send + Sync,
 {
+    run_full_scan_with_live(root_path, options, progress_cb, |_| {})
+}
+
+/// Perform a full scan with live top-level previews and capture the FSEvents baseline ID right before scanning.
+pub fn run_full_scan_with_live<F, L>(
+    root_path: &Path,
+    options: &ScanOptions,
+    progress_cb: F,
+    live_cb: L,
+) -> Result<ScanSnapshot, String>
+where
+    F: Fn(ScanProgress) + Send + Sync,
+    L: Fn(LiveScanPreview) + Send + Sync,
+{
     let baseline_event_id = fsevents::current_event_id();
-    scan_full(root_path, options, baseline_event_id, progress_cb)
+    scan_full_with_live(root_path, options, baseline_event_id, progress_cb, live_cb)
 }
 
 /// Incrementally update an existing snapshot using macOS FSEvents.
@@ -35,6 +50,21 @@ pub fn run_incremental_scan<F>(
 ) -> Result<(), String>
 where
     F: Fn(ScanProgress) + Send + Sync,
+{
+    run_incremental_scan_with_live(snapshot, options, progress_cb, |_| {})
+}
+
+/// Incrementally update an existing snapshot using macOS FSEvents, streaming live previews if it
+/// falls back to a full scan.
+pub fn run_incremental_scan_with_live<F, L>(
+    snapshot: &mut ScanSnapshot,
+    options: &ScanOptions,
+    progress_cb: F,
+    live_cb: L,
+) -> Result<(), String>
+where
+    F: Fn(ScanProgress) + Send + Sync,
+    L: Fn(LiveScanPreview) + Send + Sync,
 {
     let started = Instant::now();
     let root = PathBuf::from(&snapshot.root_path);
@@ -48,14 +78,14 @@ where
         || stale
         || snapshot.cancelled
     {
-        let fresh = run_full_scan(&root, options, progress_cb)?;
+        let fresh = run_full_scan_with_live(&root, options, progress_cb, live_cb)?;
         *snapshot = fresh;
         return Ok(());
     }
 
     let delta = fsevents::collect_dirty_paths(&root, snapshot.fsevent_id, 4000);
     if delta.needs_full_rescan {
-        let fresh = run_full_scan(&root, options, progress_cb)?;
+        let fresh = run_full_scan_with_live(&root, options, progress_cb, live_cb)?;
         *snapshot = fresh;
         return Ok(());
     }
@@ -75,7 +105,7 @@ where
         .iter()
         .any(|d| d.recursive && d.path == snapshot.root_path)
     {
-        let fresh = run_full_scan(&root, options, progress_cb)?;
+        let fresh = run_full_scan_with_live(&root, options, progress_cb, live_cb)?;
         *snapshot = fresh;
         return Ok(());
     }
@@ -110,7 +140,7 @@ where
             if !target_path.exists() {
                 // Directory was removed: detach from parent and mark dead.
                 if node_id == 0 {
-                    let fresh = run_full_scan(&root, options, progress_cb)?;
+                    let fresh = run_full_scan_with_live(&root, options, progress_cb, live_cb)?;
                     *snapshot = fresh;
                     return Ok(());
                 }

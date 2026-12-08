@@ -16,10 +16,14 @@ pub use actions::{
 pub use compat::export_disk_audit_compat;
 pub use export::render_offline_html;
 pub use incremental::{
-    apply_path_removed, expand_node_subtree, refresh_subtree, run_full_scan, run_incremental_scan,
+    apply_path_removed, expand_node_subtree, refresh_subtree, run_full_scan,
+    run_full_scan_with_live, run_incremental_scan, run_incremental_scan_with_live,
     MAX_FULL_AGE_SECS,
 };
-pub use macos_scan::{fast_sum_subtree, FastSubtreeSummary, ScanOptions, ShardedInodeSet};
+pub use macos_scan::{
+    build_live_view_payload, fast_sum_subtree, scan_full, scan_full_with_live, FastSubtreeSummary,
+    LiveScanPreview, LiveTopEntry, ScanOptions, ShardedInodeSet,
+};
 pub use model::{
     AccessError, ApfsContainerLedger, ApfsVolumeEntry, BreadcrumbItem, DeepCulprit, DirNode,
     DiskRowItem, ExcludedEntry, FileEntry, PhysicalLedger, ScanMode, ScanProgress, ScanSnapshot,
@@ -826,5 +830,132 @@ mod tests {
             !dev_tile.children.is_empty(),
             "dev must not be starved of node budget by library"
         );
+    }
+
+    #[test]
+    fn live_scan_preview_emits_and_matches_known_components() {
+        for comp in [
+            "pnpm",
+            ".pnpm",
+            ".venv",
+            "venv",
+            "target",
+            "vendor",
+            "Pods",
+            "DerivedData",
+            ".next",
+            ".nuxt",
+            ".turbo",
+            ".git",
+            "node_modules",
+        ] {
+            assert!(
+                is_known_small_file_component(comp),
+                "expected '{}' to be recognized as a known small-file component",
+                comp
+            );
+        }
+        assert!(!is_known_small_file_component("src"));
+        assert!(!is_known_small_file_component("Downloads"));
+
+        let preview = LiveScanPreview {
+            root_path: "/Users/alice".to_string(),
+            root_name: "alice".to_string(),
+            root_self_bytes: 256 * 1024,
+            total_allocated_bytes: 1_756 * 1024,
+            total_dirs: 42,
+            total_files: 350,
+            error_count: 1,
+            elapsed_ms: 520,
+            children: vec![
+                LiveTopEntry {
+                    node_id: 1,
+                    name: "Projects".to_string(),
+                    path: "/Users/alice/Projects".to_string(),
+                    allocated_bytes: 400 * 1024,
+                    file_count: 100,
+                    dir_count: 10,
+                    aggregated: false,
+                },
+                LiveTopEntry {
+                    node_id: 2,
+                    name: "Library".to_string(),
+                    path: "/Users/alice/Library".to_string(),
+                    allocated_bytes: 1_000 * 1024,
+                    file_count: 200,
+                    dir_count: 25,
+                    aggregated: false,
+                },
+                LiveTopEntry {
+                    node_id: 3,
+                    name: "node_modules".to_string(),
+                    path: "/Users/alice/node_modules".to_string(),
+                    allocated_bytes: 100 * 1024,
+                    file_count: 45,
+                    dir_count: 6,
+                    aggregated: true,
+                },
+            ],
+            root_top_files: vec![FileEntry {
+                name: "archive.tar".to_string(),
+                allocated_bytes: 200 * 1024,
+                logical_bytes: 200 * 1024,
+                mtime_secs: 1_700_000_000,
+            }],
+        };
+
+        let vol = VolumeSummary {
+            volume_mount: "/".to_string(),
+            total_bytes: 500_000_000_000,
+            scanned_bytes: preview.total_allocated_bytes,
+            unlocated_bytes: 100_000_000_000,
+            system_and_other_bytes: 50_000_000_000,
+            system_reserved_bytes: 10_000_000_000,
+            available_bytes: 339_000_000_000,
+            purgeable_bytes: 0,
+        };
+
+        let view = build_live_view_payload(&preview, vol, None, false, true);
+        assert_eq!(view.current_node_id, 0);
+        assert_eq!(view.root_path, "/Users/alice");
+        assert_eq!(view.current_allocated_bytes, 1_756 * 1024);
+        assert_eq!(view.tree.allocated_bytes, 1_756 * 1024);
+        assert!(!view.current_complete);
+        assert!(!view.tree.complete);
+        assert_eq!(view.last_mode, ScanMode::Full);
+        assert_eq!(view.last_duration_ms, 520);
+        assert_eq!(view.error_count, 1);
+        assert_eq!(view.total_dirs, 42);
+        assert_eq!(view.total_files, 350);
+        assert!(!view.tree.children.is_empty());
+
+        // Non-summary children must be sorted descending by allocated_bytes.
+        let non_summary: Vec<&TreemapNodeView> = view
+            .tree
+            .children
+            .iter()
+            .filter(|c| !matches!(c.kind, TreeItemKind::Summary))
+            .collect();
+        assert_eq!(non_summary.len(), 4);
+        assert_eq!(non_summary[0].name, "Library");
+        assert_eq!(non_summary[1].name, "Projects");
+        assert_eq!(non_summary[2].name, "archive.tar");
+        assert_eq!(non_summary[3].name, "node_modules");
+        assert!(non_summary[3].aggregated);
+        assert!(non_summary
+            .windows(2)
+            .all(|w| w[0].allocated_bytes >= w[1].allocated_bytes));
+
+        // Loose root bytes (256 KB - 200 KB = 56 KB) should be rolled up into a Summary node,
+        // conserving the exact total_allocated_bytes across all children.
+        let summary = view
+            .tree
+            .children
+            .iter()
+            .find(|c| matches!(c.kind, TreeItemKind::Summary))
+            .expect("loose root files should be rolled up into summary tile");
+        assert_eq!(summary.allocated_bytes, 56 * 1024);
+        let children_sum: u64 = view.tree.children.iter().map(|c| c.allocated_bytes).sum();
+        assert_eq!(children_sum, view.current_allocated_bytes);
     }
 }

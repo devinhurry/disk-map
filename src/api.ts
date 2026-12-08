@@ -218,6 +218,7 @@ export async function pickDirectory(defaultPath?: string, title?: string): Promi
 
 export async function subscribeScanEvents(handlers: {
   onCachedView?: (view: ViewPayload) => void;
+  onLiveView?: (view: ViewPayload) => void;
   onProgress?: (progress: ScanProgress) => void;
 }): Promise<() => void> {
   if (!isTauriRuntime()) return () => {};
@@ -226,6 +227,13 @@ export async function subscribeScanEvents(handlers: {
     unlisteners.push(
       await listen<ViewPayload>("disk-map://cached-view", (e) => {
         handlers.onCachedView?.(e.payload);
+      }),
+    );
+  }
+  if (handlers.onLiveView) {
+    unlisteners.push(
+      await listen<ViewPayload>("disk-map://live-view", (e) => {
+        handlers.onLiveView?.(e.payload);
       }),
     );
   }
