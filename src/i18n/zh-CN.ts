@@ -85,6 +85,7 @@ export const zhCN: Messages = {
     revealInFinder: "在访达中显示",
     foldedNote: (levels: number) => `已自动合并 ${levels} 层单主导路径`,
     refreshed: "已刷新",
+    grouped: "已汇总",
     partialStats: "部分统计（含无权限子项）",
     moveToTrash: "移到废纸篓...",
     details: "详细信息",

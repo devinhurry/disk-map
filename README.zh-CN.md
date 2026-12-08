@@ -38,7 +38,17 @@
 
 ## 安装
 
-可直接前往 [GitHub Releases](https://github.com/fancive/disk-map/releases) 下载 macOS 应用或命令行预编译包，或从源码构建（需要 macOS、Rust、Node.js 20+ 与 `pnpm`）：
+### 小文件目录汇总
+
+默认将 `.git`、`node_modules`、Python 依赖与常见索引缓存合并为一个目录。其他目录直接包含至少 1,000 个文件，且至少 95% 不超过 128 KiB 时，也会合并。保留总占用、文件数和子目录数，不保存内部明细；进入该目录时再展开。
+
+首次测量仍需读取子树元数据，采用同一个多线程原生扫描引擎，不额外运行 `du`。未变化时复用缓存；内部变化只更新所属汇总目录。权限错误仍标为不完整。此版缓存布局有变化，旧缓存会自动重新扫描一次。
+
+CLI 加 `--no-summarize-small` 可保留完整目录明细，例如 `disk-map scan ~/Downloads --no-summarize-small`。
+
+### 应用与命令行
+
+本 fork 的小文件汇总功能请从源码构建（需要 macOS、Rust、Node.js 20+ 与 `pnpm`）。上游原版预编译包见 [GitHub Releases](https://github.com/fancive/disk-map/releases)。
 
 ```bash
 pnpm install

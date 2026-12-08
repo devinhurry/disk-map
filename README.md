@@ -38,7 +38,17 @@ Measured on Apple M5 (10 cores) over **40,458 directories / 269,239 files (18.64
 
 ## Install
 
-Download the prebuilt macOS app or CLI from [GitHub Releases](https://github.com/fancive/disk-map/releases), or build from source (requires macOS, Rust, Node.js 20+, and `pnpm`):
+### Small-file directory grouping
+
+By default, `.git`, `node_modules`, Python dependencies and common index caches are measured as single directories. Other directories are grouped when they directly contain at least 1,000 files and at least 95% are no larger than 128 KiB. Totals and file/directory counts are retained; internal records are omitted until you open that directory.
+
+The first measurement still reads subtree metadata using the same parallel native scanner, without a second `du` traversal. Unchanged groups reuse the cache; nested changes update their owning group. Permission errors remain incomplete. This version changes the cache layout, so older snapshots are automatically scanned once again.
+
+Use `disk-map scan ~/Downloads --no-summarize-small` to retain full directory detail from the CLI.
+
+### App and CLI
+
+Build this fork from source for small-file grouping (requires macOS, Rust, Node.js 20+, and `pnpm`). Original upstream app and CLI packages remain available at [GitHub Releases](https://github.com/fancive/disk-map/releases).
 
 ```bash
 pnpm install

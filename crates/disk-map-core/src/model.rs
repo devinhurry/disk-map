@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 pub const MAX_TOP_FILES_PER_DIR: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +19,22 @@ pub struct FileEntry {
     pub allocated_bytes: u64,
     pub logical_bytes: u64,
     pub mtime_secs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectorySummary {
+    pub allocated_bytes: u64,
+    pub file_count: u64,
+    pub dir_count: u64,
+    pub hardlinks: HashMap<(u64, u64), bool>,
+}
+
+impl DirectorySummary {
+    pub(crate) fn record_hardlinks(&mut self, entries: &[((u64, u64), bool)]) {
+        for &(key, counted) in entries {
+            *self.hardlinks.entry(key).or_default() |= counted;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +58,21 @@ pub struct DirNode {
     pub children: Vec<u32>,
     /// Largest direct files in this directory.
     pub top_files: Vec<FileEntry>,
+    pub summary: Option<DirectorySummary>,
+    pub external_hardlinks: Vec<(u64, u64)>,
+}
+
+impl DirNode {
+    pub(crate) fn own_totals(&self) -> (u64, u64, u64) {
+        match &self.summary {
+            Some(summary) => (
+                summary.allocated_bytes,
+                summary.file_count,
+                summary.dir_count,
+            ),
+            None => (self.self_allocated_bytes, self.direct_file_count as u64, 0),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +151,7 @@ pub struct TreemapNodeView {
     pub dir_count: u64,
     pub mtime_secs: i64,
     pub complete: bool,
+    pub aggregated: bool,
     pub children: Vec<TreemapNodeView>,
 }
 
@@ -150,6 +182,7 @@ pub struct DiskRowItem {
     pub dir_count: u64,
     pub mtime_secs: i64,
     pub complete: bool,
+    pub aggregated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,16 +254,12 @@ impl ScanSnapshot {
             if !node.alive {
                 return None;
             }
-            let next = node
-                .children
-                .iter()
-                .copied()
-                .find(|&cid| {
-                    self.nodes
-                        .get(cid as usize)
-                        .map(|n| n.alive && n.name == name)
-                        .unwrap_or(false)
-                })?;
+            let next = node.children.iter().copied().find(|&cid| {
+                self.nodes
+                    .get(cid as usize)
+                    .map(|n| n.alive && n.name == name)
+                    .unwrap_or(false)
+            })?;
             cur = next;
         }
         Some(cur)
@@ -271,7 +300,7 @@ impl ScanSnapshot {
         }
     }
 
-    fn recompute_single_node(&mut self, id: u32) {
+    pub(crate) fn recompute_single_node(&mut self, id: u32) {
         let Some(node) = self.nodes.get(id as usize) else {
             return;
         };
@@ -279,9 +308,7 @@ impl ScanSnapshot {
             return;
         }
         let mut alive_children: Vec<(u32, u64)> = Vec::with_capacity(node.children.len());
-        let mut total_bytes = node.self_allocated_bytes;
-        let mut total_files = node.direct_file_count as u64;
-        let mut total_dirs = 0u64;
+        let (mut total_bytes, mut total_files, mut total_dirs) = node.own_totals();
         let mut complete = node.complete;
 
         for &cid in &node.children {
@@ -291,7 +318,9 @@ impl ScanSnapshot {
                 }
                 total_bytes = total_bytes.saturating_add(child.total_allocated_bytes);
                 total_files = total_files.saturating_add(child.total_file_count);
-                total_dirs = total_dirs.saturating_add(1).saturating_add(child.total_dir_count);
+                total_dirs = total_dirs
+                    .saturating_add(1)
+                    .saturating_add(child.total_dir_count);
                 complete = complete && child.complete;
                 alive_children.push((cid, child.total_allocated_bytes));
             }
@@ -456,7 +485,11 @@ impl ScanSnapshot {
 
         let mut children_views = Vec::new();
 
-        if depth < max_depth && *node_budget > 0 && head_node.total_allocated_bytes > 0 {
+        if tail_node.summary.is_none()
+            && depth < max_depth
+            && *node_budget > 0
+            && head_node.total_allocated_bytes > 0
+        {
             let max_items = match depth {
                 0 => 48,
                 1 => 24,
@@ -510,7 +543,8 @@ impl ScanSnapshot {
                 .saturating_add(skipped_bytes);
             let mut other_files = (tail_node
                 .direct_file_count
-                .saturating_sub(tail_node.top_files.len() as u32) as u64)
+                .saturating_sub(tail_node.top_files.len() as u32)
+                as u64)
                 .saturating_add(skipped_files);
             let mut other_dirs = skipped_dirs;
 
@@ -570,6 +604,7 @@ impl ScanSnapshot {
                             dir_count: 0,
                             mtime_secs: f.mtime_secs,
                             complete: true,
+                            aggregated: false,
                             children: Vec::new(),
                         });
                     }
@@ -602,6 +637,7 @@ impl ScanSnapshot {
                     dir_count: other_dirs,
                     mtime_secs: tail_node.mtime_secs,
                     complete: head_node.complete,
+                    aggregated: false,
                     children: Vec::new(),
                 });
             }
@@ -619,6 +655,7 @@ impl ScanSnapshot {
             dir_count: tail_node.total_dir_count,
             mtime_secs: tail_node.mtime_secs,
             complete: head_node.complete,
+            aggregated: tail_node.summary.is_some(),
             children: children_views,
         }
     }
@@ -646,6 +683,7 @@ impl ScanSnapshot {
                     dir_count: c.total_dir_count,
                     mtime_secs: c.mtime_secs,
                     complete: c.complete,
+                    aggregated: c.summary.is_some(),
                 });
             }
         }
@@ -667,6 +705,7 @@ impl ScanSnapshot {
                 dir_count: 0,
                 mtime_secs: f.mtime_secs,
                 complete: true,
+                aggregated: false,
             });
         }
         rows.sort_unstable_by(|a, b| b.allocated_bytes.cmp(&a.allocated_bytes));
@@ -723,6 +762,7 @@ impl ScanSnapshot {
                     dir_count: 0,
                     mtime_secs: f.mtime_secs,
                     complete: true,
+                    aggregated: false,
                 }
             })
             .collect()
@@ -787,8 +827,7 @@ impl ScanSnapshot {
                         .get(cid as usize)
                         .filter(|c| c.alive)
                         .map(|c| {
-                            (c.total_allocated_bytes as f64)
-                                / (node.total_allocated_bytes as f64)
+                            (c.total_allocated_bytes as f64) / (node.total_allocated_bytes as f64)
                                 >= 0.85
                         })
                         .unwrap_or(false)

@@ -1,8 +1,8 @@
 use disk_map_core::{
-    apply_path_removed, default_cache_dir, load_snapshot, measure_volume, move_to_trash,
-    open_full_disk_access_settings, refresh_subtree, reveal_in_finder, run_full_scan,
-    run_incremental_scan, save_snapshot, AccessError, DeepCulprit, ScanOptions, ScanSnapshot,
-    ViewPayload,
+    apply_path_removed, default_cache_dir, expand_directory, load_snapshot, measure_volume,
+    move_to_trash, open_full_disk_access_settings, refresh_subtree, reveal_in_finder,
+    run_full_scan, run_incremental_scan, save_snapshot, AccessError, DeepCulprit, ScanOptions,
+    ScanSnapshot, ViewPayload,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -176,16 +176,36 @@ async fn refresh_directory(
 }
 
 #[tauri::command]
-fn get_view(
+async fn get_view(
     node_id: u32,
     max_depth: usize,
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
-    let guard = state.snapshot.lock().unwrap();
-    let snap = guard
-        .as_ref()
-        .ok_or_else(|| "尚未扫描任何目录".to_string())?;
-    Ok(build_view_from_snapshot(snap, node_id, max_depth))
+    let snapshot_arc = Arc::clone(&state.snapshot);
+    let cache_dir = state.cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut snap = {
+            let guard = snapshot_arc.lock().unwrap();
+            let snap = guard
+                .as_ref()
+                .ok_or_else(|| "尚未扫描任何目录".to_string())?;
+            if !snap
+                .nodes
+                .get(node_id as usize)
+                .is_some_and(|node| node.summary.is_some())
+            {
+                return Ok(build_view_from_snapshot(snap, node_id, max_depth));
+            }
+            snap.clone()
+        };
+        expand_directory(&mut snap, node_id)?;
+        save_snapshot(&cache_dir, &snap)?;
+        let view = build_view_from_snapshot(&snap, node_id, max_depth);
+        *snapshot_arc.lock().unwrap() = Some(snap);
+        Ok(view)
+    })
+    .await
+    .map_err(|e| format!("打开目录异常: {}", e))?
 }
 
 #[tauri::command]
@@ -198,10 +218,7 @@ fn get_access_errors(state: State<'_, AppState>) -> Result<Vec<AccessError>, Str
 }
 
 #[tauri::command]
-fn get_node_culprits(
-    node_id: u32,
-    state: State<'_, AppState>,
-) -> Result<Vec<DeepCulprit>, String> {
+fn get_node_culprits(node_id: u32, state: State<'_, AppState>) -> Result<Vec<DeepCulprit>, String> {
     let guard = state.snapshot.lock().unwrap();
     let snap = guard
         .as_ref()

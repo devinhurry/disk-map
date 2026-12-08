@@ -172,6 +172,11 @@ export function App() {
   async function handleNavigateNode(nodeId: number, depthOverride?: number) {
     const depth = depthOverride ?? maxDepth;
     setCrumbMenuOpen(false);
+    const expanding = view && (
+      findNodeByKey(view.tree, `dir:${nodeId}`)?.aggregated ||
+      view.direct_rows.some((row) => row.node_id === nodeId && row.aggregated)
+    );
+    if (expanding) { setScanning(true); setProgress(null); }
     try {
       const next = await getView(nodeId, depth);
       setView(next);
@@ -179,6 +184,8 @@ export function App() {
       setActiveTab("map");
     } catch (err) {
       showError(err);
+    } finally {
+      if (expanding) setScanning(false);
     }
   }
 

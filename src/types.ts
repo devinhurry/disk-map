@@ -31,6 +31,7 @@ export interface TreemapNodeView {
   dir_count: number;
   mtime_secs: number;
   complete: boolean;
+  aggregated?: boolean;
   children: TreemapNodeView[];
 }
 
@@ -59,6 +60,7 @@ export interface DiskRowItem {
   dir_count: number;
   mtime_secs: number;
   complete: boolean;
+  aggregated?: boolean;
 }
 
 export interface AccessError {

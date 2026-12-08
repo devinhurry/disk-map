@@ -83,6 +83,7 @@ export const en = {
     revealInFinder: "Reveal in Finder",
     foldedNote: (levels: number) => `Folded ${levels} single-dominant levels`,
     refreshed: "Refreshed",
+    grouped: "Grouped",
     partialStats: "Partial (restricted items)",
     moveToTrash: "Move to Trash...",
     details: "Details",

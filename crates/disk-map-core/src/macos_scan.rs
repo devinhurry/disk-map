@@ -1,5 +1,5 @@
 use crate::model::{
-    AccessError, DirNode, FileEntry, ScanMode, ScanProgress, ScanSnapshot,
+    AccessError, DirNode, DirectorySummary, FileEntry, ScanMode, ScanProgress, ScanSnapshot,
     MAX_TOP_FILES_PER_DIR, SNAPSHOT_SCHEMA_VERSION,
 };
 use crossbeam_deque::{Injector, Steal, Worker};
@@ -16,6 +16,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub struct ScanOptions {
     pub threads: usize,
     pub cancel: Option<Arc<AtomicBool>>,
+    pub summarize_small_files: bool,
 }
 
 impl Default for ScanOptions {
@@ -26,6 +27,7 @@ impl Default for ScanOptions {
         Self {
             threads: cores.clamp(4, 8),
             cancel: None,
+            summarize_small_files: true,
         }
     }
 }
@@ -43,6 +45,7 @@ pub struct RawSubdir {
 pub struct DirDirectScan {
     pub self_allocated_bytes: u64,
     pub direct_file_count: u32,
+    pub small_file_count: u32,
     pub top_files: Vec<FileEntry>,
     pub subdirs: Vec<RawSubdir>,
     pub errors: Vec<AccessError>,
@@ -50,6 +53,8 @@ pub struct DirDirectScan {
     pub skipped_symlinks: u64,
     pub hardlink_dedup_count: u64,
     pub complete: bool,
+    pub summary: Option<DirectorySummary>,
+    pub hardlinks: Vec<((u64, u64), bool)>,
 }
 
 #[cfg(target_os = "macos")]
@@ -119,10 +124,12 @@ mod macos_bulk {
         buf: &mut [u8],
         hardlinks: &Mutex<FxHashSet<(u64, u64)>>,
         visited_dirs: Option<&Mutex<FxHashSet<(u64, u64)>>>,
+        collect_files: bool,
     ) -> DirDirectScan {
         let mut out = DirDirectScan {
             self_allocated_bytes: 0,
             direct_file_count: 0,
+            small_file_count: 0,
             top_files: Vec::new(),
             subdirs: Vec::new(),
             errors: Vec::new(),
@@ -130,6 +137,8 @@ mod macos_bulk {
             skipped_symlinks: 0,
             hardlink_dedup_count: 0,
             complete: true,
+            summary: None,
+            hardlinks: Vec::new(),
         };
 
         let Ok(cpath) = CString::new(dir_path.as_os_str().as_bytes()) else {
@@ -251,37 +260,31 @@ mod macos_bulk {
                     }
                 }
                 if returned.commonattr & ATTR_CMN_DEVID != 0 {
-                    let d = unsafe {
-                        std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const i32)
-                    };
+                    let d =
+                        unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const i32) };
                     dev_id = d as u32 as u64;
                     cursor += 4;
                 }
                 if returned.commonattr & ATTR_CMN_OBJTYPE != 0 {
-                    obj_type = unsafe {
-                        std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const u32)
-                    };
+                    obj_type =
+                        unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const u32) };
                     cursor += 4;
                 }
                 if returned.commonattr & ATTR_CMN_MODTIME != 0 {
                     let ts = unsafe {
-                        std::ptr::read_unaligned(
-                            buf.as_ptr().add(cursor) as *const libc::timespec,
-                        )
+                        std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const libc::timespec)
                     };
                     mtime_secs = ts.tv_sec as i64;
                     cursor += std::mem::size_of::<libc::timespec>();
                 }
                 if returned.commonattr & ATTR_CMN_FILEID != 0 {
-                    file_id = unsafe {
-                        std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const u64)
-                    };
+                    file_id =
+                        unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const u64) };
                     cursor += 8;
                 }
                 if returned.commonattr & ATTR_CMN_ERROR != 0 {
-                    entry_err = unsafe {
-                        std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const u32)
-                    };
+                    entry_err =
+                        unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const u32) };
                     cursor += 4;
                 }
 
@@ -290,22 +293,19 @@ mod macos_bulk {
                 let mut data_len: u64 = 0;
 
                 if returned.fileattr & ATTR_FILE_LINKCOUNT != 0 {
-                    link_count = unsafe {
-                        std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const u32)
-                    };
+                    link_count =
+                        unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const u32) };
                     cursor += 4;
                 }
                 if returned.fileattr & ATTR_FILE_ALLOCSIZE != 0 {
-                    let v = unsafe {
-                        std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const i64)
-                    };
+                    let v =
+                        unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const i64) };
                     alloc_size = v.max(0) as u64;
                     cursor += 8;
                 }
                 if returned.fileattr & ATTR_FILE_DATALENGTH != 0 {
-                    let v = unsafe {
-                        std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const i64)
-                    };
+                    let v =
+                        unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cursor) as *const i64) };
                     data_len = v.max(0) as u64;
                     let _ = cursor;
                 }
@@ -338,24 +338,31 @@ mod macos_bulk {
                 match obj_type {
                     VREG => {
                         out.direct_file_count = out.direct_file_count.saturating_add(1);
+                        if data_len <= crate::aggregation::SMALL_FILE_BYTES {
+                            out.small_file_count = out.small_file_count.saturating_add(1);
+                        }
                         if link_count > 1 && file_id != 0 {
                             let mut set = hardlinks.lock().unwrap();
-                            if !set.insert((dev_id, file_id)) {
+                            let counted = set.insert((dev_id, file_id));
+                            out.hardlinks.push(((dev_id, file_id), counted));
+                            if !counted {
                                 out.hardlink_dedup_count += 1;
                                 continue;
                             }
                         }
                         out.self_allocated_bytes =
                             out.self_allocated_bytes.saturating_add(alloc_size);
-                        insert_top_file(
-                            &mut out.top_files,
-                            FileEntry {
-                                name,
-                                allocated_bytes: alloc_size,
-                                logical_bytes: data_len,
-                                mtime_secs,
-                            },
-                        );
+                        if collect_files {
+                            insert_top_file(
+                                &mut out.top_files,
+                                FileEntry {
+                                    name,
+                                    allocated_bytes: alloc_size,
+                                    logical_bytes: data_len,
+                                    mtime_secs,
+                                },
+                            );
+                        }
                     }
                     VDIR => {
                         if let Some(visited) = visited_dirs {
@@ -404,10 +411,12 @@ mod fallback_scan {
         _buf: &mut [u8],
         hardlinks: &Mutex<FxHashSet<(u64, u64)>>,
         visited_dirs: Option<&Mutex<FxHashSet<(u64, u64)>>>,
+        collect_files: bool,
     ) -> DirDirectScan {
         let mut out = DirDirectScan {
             self_allocated_bytes: 0,
             direct_file_count: 0,
+            small_file_count: 0,
             top_files: Vec::new(),
             subdirs: Vec::new(),
             errors: Vec::new(),
@@ -415,6 +424,8 @@ mod fallback_scan {
             skipped_symlinks: 0,
             hardlink_dedup_count: 0,
             complete: true,
+            summary: None,
+            hardlinks: Vec::new(),
         };
         let entries = match fs::read_dir(dir_path) {
             Ok(e) => e,
@@ -468,24 +479,31 @@ mod fallback_scan {
                 });
             } else if ft.is_file() {
                 out.direct_file_count = out.direct_file_count.saturating_add(1);
+                if meta.len() <= crate::aggregation::SMALL_FILE_BYTES {
+                    out.small_file_count = out.small_file_count.saturating_add(1);
+                }
                 if meta.nlink() > 1 {
                     let mut set = hardlinks.lock().unwrap();
-                    if !set.insert((meta.dev(), meta.ino())) {
+                    let counted = set.insert((meta.dev(), meta.ino()));
+                    out.hardlinks.push(((meta.dev(), meta.ino()), counted));
+                    if !counted {
                         out.hardlink_dedup_count += 1;
                         continue;
                     }
                 }
                 let alloc = meta.blocks().saturating_mul(512);
                 out.self_allocated_bytes = out.self_allocated_bytes.saturating_add(alloc);
-                insert_top_file(
-                    &mut out.top_files,
-                    FileEntry {
-                        name,
-                        allocated_bytes: alloc,
-                        logical_bytes: meta.len(),
-                        mtime_secs: meta.mtime(),
-                    },
-                );
+                if collect_files {
+                    insert_top_file(
+                        &mut out.top_files,
+                        FileEntry {
+                            name,
+                            allocated_bytes: alloc,
+                            logical_bytes: meta.len(),
+                            mtime_secs: meta.mtime(),
+                        },
+                    );
+                }
             }
         }
         out.top_files
@@ -501,13 +519,38 @@ pub fn scan_single_dir(
     hardlinks: &Mutex<FxHashSet<(u64, u64)>>,
     visited_dirs: Option<&Mutex<FxHashSet<(u64, u64)>>>,
 ) -> DirDirectScan {
+    scan_direct(dir_path, root_dev, buf, hardlinks, visited_dirs, true)
+}
+
+pub(crate) fn scan_direct(
+    dir_path: &Path,
+    root_dev: u64,
+    buf: &mut [u8],
+    hardlinks: &Mutex<FxHashSet<(u64, u64)>>,
+    visited_dirs: Option<&Mutex<FxHashSet<(u64, u64)>>>,
+    collect_files: bool,
+) -> DirDirectScan {
     #[cfg(target_os = "macos")]
     {
-        macos_bulk::scan_dir_entries(dir_path, root_dev, buf, hardlinks, visited_dirs)
+        macos_bulk::scan_dir_entries(
+            dir_path,
+            root_dev,
+            buf,
+            hardlinks,
+            visited_dirs,
+            collect_files,
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
-        fallback_scan::scan_dir_entries(dir_path, root_dev, buf, hardlinks, visited_dirs)
+        fallback_scan::scan_dir_entries(
+            dir_path,
+            root_dev,
+            buf,
+            hardlinks,
+            visited_dirs,
+            collect_files,
+        )
     }
 }
 
@@ -551,6 +594,7 @@ pub fn unix_now() -> i64 {
 struct Job {
     node_id: u32,
     path: PathBuf,
+    aggregated: bool,
 }
 
 /// Full parallel scan of `root_path` using macOS `getattrlistbulk`.
@@ -594,6 +638,8 @@ where
         alive: true,
         children: Vec::new(),
         top_files: Vec::new(),
+        summary: None,
+        external_hardlinks: Vec::new(),
     };
 
     let nodes = Arc::new(Mutex::new(vec![root_node]));
@@ -617,6 +663,7 @@ where
     injector.push(Job {
         node_id: 0,
         path: canonical.clone(),
+        aggregated: false,
     });
     let pending = Arc::new(AtomicUsize::new(1));
 
@@ -645,6 +692,7 @@ where
             let hardlink_dedup = Arc::clone(&hardlink_dedup);
             let last_emit = Arc::clone(&last_emit);
             let cancel = options.cancel.clone();
+            let summarize_small_files = options.summarize_small_files;
 
             scope.spawn(move || {
                 let mut bulk_buf = vec![0u8; 64 * 1024];
@@ -683,21 +731,31 @@ where
                         continue;
                     };
 
-                    let direct = scan_single_dir(
-                        &job.path,
-                        root_dev,
-                        &mut bulk_buf,
-                        &hardlinks,
-                        Some(&visited_dirs),
-                    );
+                    let direct = if job.aggregated {
+                        scan_direct(
+                            &job.path,
+                            root_dev,
+                            &mut bulk_buf,
+                            &hardlinks,
+                            Some(&visited_dirs),
+                            false,
+                        )
+                    } else {
+                        crate::aggregation::scan_shallow(
+                            &job.path,
+                            root_dev,
+                            &mut bulk_buf,
+                            &hardlinks,
+                            Some(&visited_dirs),
+                            summarize_small_files && job.node_id != 0,
+                        )
+                    };
 
+                    let (bytes, files) =
+                        (direct.self_allocated_bytes, direct.direct_file_count as u64);
                     let dirs_now = scanned_dirs.fetch_add(1, Ordering::Relaxed) + 1;
-                    let files_now = scanned_files
-                        .fetch_add(direct.direct_file_count as u64, Ordering::Relaxed)
-                        + direct.direct_file_count as u64;
-                    let bytes_now = scanned_bytes
-                        .fetch_add(direct.self_allocated_bytes, Ordering::Relaxed)
-                        + direct.self_allocated_bytes;
+                    let files_now = scanned_files.fetch_add(files, Ordering::Relaxed) + files;
+                    let bytes_now = scanned_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
                     if direct.skipped_other_volumes > 0 {
                         skipped_other_volumes
                             .fetch_add(direct.skipped_other_volumes, Ordering::Relaxed);
@@ -722,8 +780,32 @@ where
                     let mut new_jobs: Vec<Job> = Vec::with_capacity(direct.subdirs.len());
                     {
                         let mut arena = nodes.lock().unwrap();
+                        let aggregated = job.aggregated || direct.summary.is_some();
+                        if job.aggregated {
+                            let cur = &mut arena[job.node_id as usize];
+                            let summary = cur.summary.as_mut().expect("summary owner exists");
+                            summary.allocated_bytes = summary
+                                .allocated_bytes
+                                .saturating_add(direct.self_allocated_bytes);
+                            summary.file_count = summary
+                                .file_count
+                                .saturating_add(direct.direct_file_count as u64);
+                            summary.dir_count = summary
+                                .dir_count
+                                .saturating_add(direct.subdirs.len() as u64);
+                            summary.record_hardlinks(&direct.hardlinks);
+                            cur.complete &= direct.complete;
+                        }
                         let mut child_ids = Vec::with_capacity(direct.subdirs.len());
                         for sub in direct.subdirs {
+                            if aggregated {
+                                new_jobs.push(Job {
+                                    node_id: job.node_id,
+                                    path: sub.path,
+                                    aggregated: true,
+                                });
+                                continue;
+                            }
                             let cid = arena.len() as u32;
                             arena.push(DirNode {
                                 id: cid,
@@ -741,17 +823,24 @@ where
                                 alive: true,
                                 children: Vec::new(),
                                 top_files: Vec::new(),
+                                summary: None,
+                                external_hardlinks: Vec::new(),
                             });
                             child_ids.push(cid);
                             new_jobs.push(Job {
                                 node_id: cid,
                                 path: sub.path,
+                                aggregated: false,
                             });
                         }
-                        if let Some(cur) = arena.get_mut(job.node_id as usize) {
+                        if let Some(cur) = arena
+                            .get_mut(job.node_id as usize)
+                            .filter(|_| !job.aggregated)
+                        {
                             cur.self_allocated_bytes = direct.self_allocated_bytes;
                             cur.direct_file_count = direct.direct_file_count;
                             cur.top_files = direct.top_files;
+                            cur.summary = direct.summary;
                             cur.complete = direct.complete;
                             cur.children = child_ids;
                         }
@@ -792,14 +881,29 @@ where
         }
     });
 
-    let nodes = Arc::try_unwrap(nodes)
+    let mut nodes = Arc::try_unwrap(nodes)
         .map_err(|_| "internal lock error".to_string())?
         .into_inner()
         .unwrap();
-    let errors = Arc::try_unwrap(errors)
+    let mut errors = Arc::try_unwrap(errors)
         .map_err(|_| "internal lock error".to_string())?
         .into_inner()
         .unwrap();
+
+    if options
+        .cancel
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
+        for node in &mut nodes {
+            node.complete = false;
+        }
+        errors.push(AccessError {
+            path: canonical.display().to_string(),
+            reason: "cancelled".to_string(),
+            detail: "Scan stopped before all directories were measured".to_string(),
+        });
+    }
 
     let mut snapshot = ScanSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,

@@ -37,6 +37,9 @@ enum Commands {
         /// Do not read or write the local snapshot cache
         #[arg(long)]
         no_cache: bool,
+        /// Keep every directory expanded instead of grouping dense small-file trees
+        #[arg(long)]
+        no_summarize_small: bool,
         /// Number of top entries to show in text output
         #[arg(long, default_value_t = 20)]
         top: usize,
@@ -80,6 +83,7 @@ fn main() -> Result<()> {
             path,
             full,
             no_cache,
+            no_summarize_small,
             top,
             max_depth,
             dir_threshold_mib,
@@ -89,12 +93,14 @@ fn main() -> Result<()> {
         } => {
             let root = fs::canonicalize(&path)
                 .with_context(|| format!("无法解析路径: {}", path.display()))?;
-            let opts = ScanOptions::default();
+            let opts = ScanOptions {
+                summarize_small_files: !no_summarize_small,
+                ..ScanOptions::default()
+            };
 
             let snap = if !full && !no_cache {
                 if let Some(mut cached) = load_snapshot(&cache_dir, &root) {
-                    run_incremental_scan(&mut cached, &opts, |_| {})
-                        .map_err(anyhow::Error::msg)?;
+                    run_incremental_scan(&mut cached, &opts, |_| {}).map_err(anyhow::Error::msg)?;
                     cached
                 } else {
                     run_full_scan(&root, &opts, |_| {}).map_err(anyhow::Error::msg)?
@@ -137,8 +143,9 @@ fn main() -> Result<()> {
         }
         Commands::Refresh { target, root } => {
             let root_canon = fs::canonicalize(&root)?;
-            let mut snap = load_snapshot(&cache_dir, &root_canon)
-                .with_context(|| format!("未找到 {} 的缓存快照，请先执行 scan", root_canon.display()))?;
+            let mut snap = load_snapshot(&cache_dir, &root_canon).with_context(|| {
+                format!("未找到 {} 的缓存快照，请先执行 scan", root_canon.display())
+            })?;
             let nid = refresh_subtree(&mut snap, &target).map_err(anyhow::Error::msg)?;
             save_snapshot(&cache_dir, &snap).map_err(anyhow::Error::msg)?;
             let node = &snap.nodes[nid as usize];
@@ -197,7 +204,13 @@ fn render_text(snap: &ScanSnapshot, top: usize) -> String {
         if !c.alive {
             continue;
         }
-        let flag = if c.complete { "" } else { " (部分)" };
+        let flag = if !c.complete {
+            " (部分)"
+        } else if c.summary.is_some() {
+            " (已汇总)"
+        } else {
+            ""
+        };
         lines.push(format!(
             "  {:>10}  {}{}",
             fmt_bytes(c.total_allocated_bytes),
@@ -209,7 +222,11 @@ fn render_text(snap: &ScanSnapshot, top: usize) -> String {
         lines.push(String::new());
         lines.push("根目录大文件:".to_string());
         for f in root.top_files.iter().take(top.min(10)) {
-            lines.push(format!("  {:>10}  {}", fmt_bytes(f.allocated_bytes), f.name));
+            lines.push(format!(
+                "  {:>10}  {}",
+                fmt_bytes(f.allocated_bytes),
+                f.name
+            ));
         }
     }
     lines.join("\n")

@@ -2,7 +2,7 @@ use crate::model::{ScanSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Seek};
 use std::path::{Path, PathBuf};
 
 pub fn default_cache_dir() -> PathBuf {
@@ -51,7 +51,13 @@ pub fn save_snapshot(cache_dir: &Path, snapshot: &ScanSnapshot) -> Result<PathBu
 pub fn load_snapshot(cache_dir: &Path, root_path: &Path) -> Option<ScanSnapshot> {
     let target = snapshot_file_for_root(cache_dir, root_path);
     let file = File::open(&target).ok()?;
-    let reader = BufReader::with_capacity(256 * 1024, file);
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    // Reject older layouts before decoding their arena with a different schema.
+    let schema: u32 = bincode::deserialize_from(&mut reader).ok()?;
+    if schema != SNAPSHOT_SCHEMA_VERSION {
+        return None;
+    }
+    reader.rewind().ok()?;
     let snap: ScanSnapshot = bincode::deserialize_from(reader).ok()?;
     if snap.schema_version != SNAPSHOT_SCHEMA_VERSION {
         return None;

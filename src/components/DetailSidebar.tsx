@@ -150,7 +150,7 @@ export function DetailSidebar({
         <div className="sidebar-size-meta">
           <div className="sidebar-size-value">{formatBytes(selected.allocated_bytes)}</div>
           <div className="sidebar-size-note">
-            {selected.complete ? messages.sidebar.refreshed : messages.sidebar.partialStats}
+            {!selected.complete ? messages.sidebar.partialStats : selected.aggregated ? messages.sidebar.grouped : messages.sidebar.refreshed}
           </div>
         </div>
 

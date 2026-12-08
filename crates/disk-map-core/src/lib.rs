@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod aggregation;
 pub mod compat;
 pub mod fsevents;
 pub mod incremental;
@@ -9,7 +10,9 @@ pub mod volume;
 
 pub use actions::{move_to_trash, open_full_disk_access_settings, reveal_in_finder};
 pub use compat::export_disk_audit_compat;
-pub use incremental::{apply_path_removed, refresh_subtree, run_full_scan, run_incremental_scan};
+pub use incremental::{
+    apply_path_removed, expand_directory, refresh_subtree, run_full_scan, run_incremental_scan,
+};
 pub use macos_scan::ScanOptions;
 pub use model::{
     AccessError, BreadcrumbItem, DeepCulprit, DirNode, DiskRowItem, FileEntry, ScanMode,
@@ -124,7 +127,10 @@ mod tests {
         // Small sleep so macOS FSEvents daemon flushes the event into history.
         std::thread::sleep(std::time::Duration::from_millis(250));
         run_incremental_scan(&mut snap, &ScanOptions::default(), |_| {}).unwrap();
-        assert_eq!(snap.nodes[0].total_allocated_bytes, initial_bytes + f2_alloc);
+        assert_eq!(
+            snap.nodes[0].total_allocated_bytes,
+            initial_bytes + f2_alloc
+        );
 
         // Delete the added folder and test targeted subtree refresh.
         fs::remove_dir_all(&added_dir).unwrap();
@@ -147,7 +153,10 @@ mod tests {
         assert_eq!(view.current_node_id, 0);
         assert!(!view.tree.children.is_empty());
         assert_eq!(view.tree.children[0].name, "big_dir / inner");
-        assert_eq!(view.tree.children[0].folded_segments, vec!["big_dir", "inner"]);
+        assert_eq!(
+            view.tree.children[0].folded_segments,
+            vec!["big_dir", "inner"]
+        );
 
         let compat = export_disk_audit_compat(&snap, 6, 0, 0);
         assert_eq!(compat.kind, "disk-cleanup-audit");
@@ -158,12 +167,7 @@ mod tests {
         if node.children.is_empty() {
             0
         } else {
-            1 + node
-                .children
-                .iter()
-                .map(max_tree_depth)
-                .max()
-                .unwrap_or(0)
+            1 + node.children.iter().map(max_tree_depth).max().unwrap_or(0)
         }
     }
 
@@ -201,7 +205,10 @@ mod tests {
         assert_eq!(folded.folded_segments, vec!["a", "b", "c", "d"]);
         assert_eq!(folded.node_id, Some(d_id));
         assert_eq!(folded.path, snap.node_path(d_id));
-        assert_eq!(folded.allocated_bytes, snap.nodes[a_id as usize].total_allocated_bytes);
+        assert_eq!(
+            folded.allocated_bytes,
+            snap.nodes[a_id as usize].total_allocated_bytes
+        );
 
         // Exact byte conservation: children of the folded node (including summary for skipped bytes)
         // must sum to head_node.total_allocated_bytes.
