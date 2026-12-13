@@ -36,7 +36,13 @@ if [[ -n "${STORE_PROFILE:-}" ]]; then
   identifier=$(plutil -extract CFBundleIdentifier raw "$info")
   actual=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$work/profile.plist")
   test "$actual" = "$team.$identifier"
-  cp "$STORE_PROFILE" "$app/Contents/embedded.provisionprofile"
+  # Embed the verified CMS bytes without Finder download metadata.
+  cat "$STORE_PROFILE" > "$app/Contents/embedded.provisionprofile"
+  cmp "$STORE_PROFILE" "$app/Contents/embedded.provisionprofile"
+  if xattr -r "$app" | grep -q 'com.apple.quarantine'; then
+    echo "Unexpected download metadata in the bundle" >&2
+    exit 1
+  fi
   /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $actual" "$work/entitlements.plist"
   /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $team" "$work/entitlements.plist"
 else
