@@ -28,6 +28,6 @@ enum Preview {
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fatalError() }
         view.cacheDisplay(in: view.bounds, to: rep)
-        try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+        try rep.representation(using: .jpeg, properties: [.compressionFactor: 0.98])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
     }
 }
