@@ -45,10 +45,14 @@
 brew install --cask fancive/tap/disk-map
 
 # 独立命令行工具
-brew install fancive/tap/disk-map
+brew install --formula fancive/tap/disk-map
 ```
 
-也可以直接前往 [GitHub Releases](https://github.com/fancive/disk-map/releases) 下载预编译包，或从源码构建（需要 macOS、Rust、Node.js 20+ 与 `pnpm`）：
+也可以在 [GitHub Releases](https://github.com/fancive/disk-map/releases/latest) 下载桌面应用或命令行工具。Apple 芯片选 `arm64`，Intel 选 `x64`。可用同一版本的 `SHA256SUMS.txt` 核对下载文件。
+
+### 从源码构建
+
+需要 macOS、Rust、Node.js 22.12+ 和 `pnpm`。
 
 ```bash
 pnpm install
