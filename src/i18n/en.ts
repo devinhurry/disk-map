@@ -47,6 +47,8 @@ export const en = {
       volumeFreeOfTotal: (free: string, total: string) => `${free} free / ${total}`,
       exportHtml: "Export HTML snapshot...",
       openFda: "Full Disk Access settings",
+      cloneMode: "Actual disk usage (estimate)",
+      cloneHint: "Split fully shared APFS data between copies. Partially shared files may still be overcounted.",
       summarizeSmall: "Group small-file folders",
       includeCloud: "Include Desktop & Cloud",
       theme: "Theme",

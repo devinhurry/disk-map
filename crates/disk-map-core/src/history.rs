@@ -133,6 +133,25 @@ fn next_baseline_id(captured_at_unix: i64, pinned: bool) -> String {
     )
 }
 
+// History must compare like with like even if the display setting changes.
+fn history_bytes(snapshot: &ScanSnapshot) -> impl Fn(&crate::model::DirNode) -> u64 {
+    let mut discounts = FxHashMap::<u32, u64>::default();
+    if snapshot.clone_mode() {
+        for (&id, copies) in &snapshot.clones.dirs {
+            let bytes = copies.iter().map(|c| c.discount).sum::<u64>();
+            if bytes == 0 {
+                continue;
+            }
+            let mut current = Some(id);
+            while let Some(i) = current {
+                *discounts.entry(i).or_default() += bytes;
+                current = snapshot.nodes[i as usize].parent;
+            }
+        }
+    }
+    move |node| node.total_allocated_bytes + discounts.get(&node.id).copied().unwrap_or(0)
+}
+
 fn collect_baseline_dirs(snapshot: &ScanSnapshot) -> Vec<HistoryDirRecord> {
     let Some(root_node) = snapshot.nodes.first() else {
         return Vec::new();
@@ -141,7 +160,8 @@ fn collect_baseline_dirs(snapshot: &ScanSnapshot) -> Vec<HistoryDirRecord> {
         return Vec::new();
     }
 
-    let min_bytes = if root_node.total_allocated_bytes < SMALL_ROOT_THRESHOLD_BYTES {
+    let bytes = history_bytes(snapshot);
+    let min_bytes = if bytes(root_node) < SMALL_ROOT_THRESHOLD_BYTES {
         1
     } else {
         HISTORY_DIR_MIN_BYTES
@@ -159,7 +179,7 @@ fn collect_baseline_dirs(snapshot: &ScanSnapshot) -> Vec<HistoryDirRecord> {
     dirs.push(HistoryDirRecord {
         path: root_str.clone(),
         ino: root_node.ino,
-        allocated_bytes: root_node.total_allocated_bytes,
+        allocated_bytes: bytes(root_node),
         file_count: root_node.total_file_count,
     });
 
@@ -197,7 +217,7 @@ fn collect_baseline_dirs(snapshot: &ScanSnapshot) -> Vec<HistoryDirRecord> {
         let Some(child) = snapshot.nodes.get(cid as usize) else {
             continue;
         };
-        if !child.alive || child.total_allocated_bytes < min_bytes {
+        if !child.alive || bytes(child) < min_bytes {
             continue;
         }
 
@@ -210,7 +230,7 @@ fn collect_baseline_dirs(snapshot: &ScanSnapshot) -> Vec<HistoryDirRecord> {
         dirs.push(HistoryDirRecord {
             path: path_buf.clone(),
             ino: child.ino,
-            allocated_bytes: child.total_allocated_bytes,
+            allocated_bytes: bytes(child),
             file_count: child.total_file_count,
         });
 
@@ -235,12 +255,7 @@ fn build_baseline(
     captured_at_unix: i64,
 ) -> HistoryBaseline {
     let dirs = collect_baseline_dirs(snapshot);
-    let total_bytes = snapshot
-        .nodes
-        .first()
-        .filter(|n| n.alive)
-        .map(|n| n.total_allocated_bytes)
-        .unwrap_or(0);
+    let total_bytes = dirs.first().map_or(0, |dir| dir.allocated_bytes);
     let clean_label = label
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -548,6 +563,7 @@ fn collect_current_alive_dirs(snapshot: &ScanSnapshot) -> FxHashMap<String, Curr
         return map;
     }
 
+    let bytes = history_bytes(snapshot);
     let root_str = normalize_dir_path(&snapshot.root_path);
     map.insert(
         root_str.clone(),
@@ -555,7 +571,7 @@ fn collect_current_alive_dirs(snapshot: &ScanSnapshot) -> FxHashMap<String, Curr
             node_id: 0,
             name: root_node.name.clone(),
             ino: root_node.ino,
-            bytes: root_node.total_allocated_bytes,
+            bytes: bytes(root_node),
         },
     );
 
@@ -609,7 +625,7 @@ fn collect_current_alive_dirs(snapshot: &ScanSnapshot) -> FxHashMap<String, Curr
                 node_id: cid,
                 name: child.name.clone(),
                 ino: child.ino,
-                bytes: child.total_allocated_bytes,
+                bytes: bytes(child),
             },
         );
 
@@ -631,16 +647,11 @@ fn collect_current_alive_dirs(snapshot: &ScanSnapshot) -> FxHashMap<String, Curr
 /// moves/renames, per-node growth/shrink deltas, and deduplicated leaf culprits.
 pub fn compute_snapshot_diff(snapshot: &ScanSnapshot, baseline: &HistoryBaseline) -> SnapshotDiff {
     let root_norm = normalize_dir_path(&snapshot.root_path);
-    let current_total_bytes = snapshot
-        .nodes
-        .first()
-        .filter(|n| n.alive)
-        .map(|n| n.total_allocated_bytes)
-        .unwrap_or(0);
+    let current_by_path = collect_current_alive_dirs(snapshot);
+    let current_total_bytes = current_by_path.get(&root_norm).map_or(0, |dir| dir.bytes);
     let baseline_total_bytes = baseline.meta.total_bytes;
     let net_delta_bytes = saturating_delta_i64(current_total_bytes, baseline_total_bytes);
 
-    let current_by_path = collect_current_alive_dirs(snapshot);
     let mut baseline_by_path: FxHashMap<String, (u64, u64)> = FxHashMap::default();
     for rec in &baseline.dirs {
         baseline_by_path.insert(

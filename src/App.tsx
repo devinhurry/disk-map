@@ -61,6 +61,7 @@ import { classifyPathPurpose } from "./utils/purpose";
 
 type ActiveTab = "map" | "details" | "insights" | "growth" | "errors";
 
+const CLONE_MODE_KEY = "disk-map-clone-mode";
 const SUMMARIZE_SMALL_KEY = "disk-map-summarize-small";
 const INCLUDE_CLOUD_KEY = "disk-map-include-cloud";
 const RECENT_ROOTS_KEY = "disk-map-recent-roots";
@@ -223,6 +224,8 @@ export function App() {
   const [stopping, setStopping] = useState<boolean>(false);
   const [refreshingDir, setRefreshingDir] = useState<boolean>(false);
   const [expandingDir, setExpandingDir] = useState<boolean>(false);
+  const [cloneMode, setCloneMode] = useState(() => readStoredBool(CLONE_MODE_KEY, false));
+  const cloneModeRef = useRef(cloneMode);
   const [summarizeSmall, setSummarizeSmall] = useState<boolean>(() =>
     readStoredBool(SUMMARIZE_SMALL_KEY, true),
   );
@@ -365,6 +368,7 @@ export function App() {
           forceFull,
           includeCloudRef.current,
           summarizeSmallRef.current,
+          cloneModeRef.current,
         );
         if (scanSeqRef.current !== seq) return;
         setView(next);
@@ -443,7 +447,7 @@ export function App() {
       if (disposed) return;
       refreshVolumes();
       try {
-        const saved=await initialView(0);
+        const saved=await initialView(0, cloneModeRef.current);
         if(!disposed && saved){setView(saved);setSelectedNode(pickDefaultSelection(saved));setIncludeCloud(saved.include_cloud??false);setSummarizeSmall(saved.summarize_small??true);}
       } catch (err) {
         if (!disposed) {
@@ -755,6 +759,7 @@ export function App() {
         maxDepth,
         nextIncludeCloud,
         nextSummarizeSmall,
+        cloneModeRef.current,
       );
       if (scanSeqRef.current !== seq) return;
       setView(next);
@@ -797,6 +802,7 @@ export function App() {
         maxDepth,
         includeCloudRef.current,
         summarizeSmallRef.current,
+        cloneModeRef.current,
       );
       if (scanSeqRef.current !== seq) return;
       setView(next);
@@ -816,12 +822,46 @@ export function App() {
     } catch (err) {
       if (scanSeqRef.current === seq) {
         showError(err);
+        return false;
       }
     } finally {
       if (scanSeqRef.current === seq) {
         setScanning(false);
         setStopping(false);
         setProgress(null);
+      }
+    }
+  }
+
+  async function handleToggleCloneMode(enabled: boolean) {
+    if (scanning || refreshingDir || expandingDir) return;
+    const update = (value: boolean) => {
+      cloneModeRef.current = value;
+      setCloneMode(value);
+      writeStoredBool(CLONE_MODE_KEY, value);
+    };
+    update(enabled);
+    if (!view) return;
+    const seq = ++scanSeqRef.current;
+    try {
+      const next = await initialView(maxDepth, enabled, view.current_node_id);
+      if (scanSeqRef.current !== seq) return;
+      if (!next) {
+        // Older cached scans have no APFS stream identifiers.
+        if ((await handleRefreshFull()) === false) update(!enabled);
+        return;
+      }
+      setView(next);
+      setSelectedNode((prev) =>
+        (prev && findNodeByKey(next.tree, prev.key)) ?? pickDefaultSelection(next),
+      );
+      setScanVersion((v) => v + 1);
+      setSearchResults([]);
+    } catch (err) {
+      if (scanSeqRef.current === seq) {
+        update(!enabled);
+        showError(err);
+        return false;
       }
     }
   }
@@ -1318,6 +1358,8 @@ export function App() {
         lastDirtyDirs={view?.last_dirty_dirs ?? 0}
         themePreference={themePreference}
         onThemeChange={setThemePreference}
+        cloneMode={cloneMode}
+        onToggleCloneMode={handleToggleCloneMode}
         summarizeSmall={summarizeSmall}
         includeCloud={includeCloud}
         onToggleSummarizeSmall={handleToggleSummarizeSmall}

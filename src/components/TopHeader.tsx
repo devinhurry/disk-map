@@ -19,6 +19,8 @@ interface TopHeaderProps {
   lastDirtyDirs: number;
   themePreference: ThemePreference;
   onThemeChange: (pref: ThemePreference) => void;
+  cloneMode: boolean;
+  onToggleCloneMode: (next: boolean) => void;
   summarizeSmall: boolean;
   includeCloud: boolean;
   onToggleSummarizeSmall: (next: boolean) => void;
@@ -61,6 +63,8 @@ export function TopHeader({
   lastDirtyDirs,
   themePreference,
   onThemeChange,
+  cloneMode,
+  onToggleCloneMode,
   summarizeSmall,
   includeCloud,
   onToggleSummarizeSmall,
@@ -446,6 +450,15 @@ export function TopHeader({
                   {messages.header.menu.openFda}
                 </button>
                 <div className="menu-divider" />
+                <label title={messages.header.menu.cloneHint} className={`menu-checkbox-row${scanning ? " is-disabled" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={cloneMode}
+                    disabled={scanning}
+                    onChange={(e) => onToggleCloneMode(e.target.checked)}
+                  />
+                  <span>{messages.header.menu.cloneMode}</span>
+                </label>
                 <label className={`menu-checkbox-row${scanning ? " is-disabled" : ""}`}>
                   <input
                     type="checkbox"

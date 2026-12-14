@@ -180,7 +180,7 @@ fn load_snapshot_from_file(path: &Path, canonical_root: &str) -> Option<ScanSnap
         return None;
     }
     let version = u32::from_le_bytes(header[4..8].try_into().ok()?);
-    if version != SNAPSHOT_SCHEMA_VERSION {
+    if version != SNAPSHOT_SCHEMA_VERSION && version != 8 {
         return None;
     }
     let flags = u32::from_le_bytes(header[8..12].try_into().ok()?);
@@ -189,10 +189,17 @@ fn load_snapshot_from_file(path: &Path, canonical_root: &str) -> Option<ScanSnap
     }
 
     let decoder = FrameDecoder::new(reader);
-    let snap: ScanSnapshot = bincode::deserialize_from(decoder).ok()?;
-    if snap.schema_version != SNAPSHOT_SCHEMA_VERSION {
+    // Version 8 has identical fields up to the appended clone index.
+    let mut snap: ScanSnapshot = if version == 8 {
+        let empty = bincode::serialize(&crate::clones::CloneIndex::default()).ok()?;
+        bincode::deserialize_from(decoder.chain(empty.as_slice())).ok()?
+    } else {
+        bincode::deserialize_from(decoder).ok()?
+    };
+    if snap.schema_version != version {
         return None;
     }
+    snap.schema_version = SNAPSHOT_SCHEMA_VERSION;
     if snap.root_path != canonical_root {
         return None;
     }
@@ -318,6 +325,7 @@ pub fn from_live_preview(
         skipped_other_volumes: 0,
         skipped_symlinks: 0,
         hardlink_dedup_count: 0,
+        clones: Default::default(),
         hardlink_owners: vec![],
         dataless_file_count: 0,
         file_categories: vec![],

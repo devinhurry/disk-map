@@ -1,3 +1,4 @@
+use crate::clones::{CloneIndex, CopyInfo};
 use crate::model::{
     category_buckets_to_stats, classify_file_category_bytes, AccessError, BreadcrumbItem,
     CategoryBucket, DirNode, DiskRowItem, ExcludedEntry, FileCategory, FileEntry, PhysicalLedger,
@@ -64,6 +65,7 @@ pub struct FastSubtreeSummary {
     pub skipped_other_volumes: u64,
     pub dataless_file_count: u64,
     pub category_buckets: [CategoryBucket; FileCategory::COUNT],
+    pub(crate) copies: Vec<CopyInfo>,
     pub owned_hardlinks: Vec<u64>,
     pub errors: Vec<AccessError>,
     pub complete: bool,
@@ -79,6 +81,7 @@ struct FastSingleDirScan {
     skipped_other_volumes: u64,
     dataless_file_count: u64,
     category_buckets: [CategoryBucket; FileCategory::COUNT],
+    copies: Vec<CopyInfo>,
     owned_hardlinks: Vec<u64>,
     errors: Vec<AccessError>,
     complete: bool,
@@ -129,6 +132,7 @@ pub struct DirDirectScan {
     pub hardlink_dedup_count: u64,
     pub dataless_file_count: u64,
     pub category_buckets: [CategoryBucket; FileCategory::COUNT],
+    pub(crate) copies: Vec<CopyInfo>,
     pub owned_hardlinks: Vec<u64>,
     pub complete: bool,
 }
@@ -144,6 +148,9 @@ pub(crate) mod bulk_parser {
     pub(crate) const ATTR_CMN_ERROR: u32 = 0x2000_0000;
     pub(crate) const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
 
+    pub(crate) const ATTR_CMNEXT_CLONEID: u32 = 0x100;
+    pub(crate) const ATTR_CMNEXT_CLONE_REFCNT: u32 = 0x1000;
+    pub(crate) const ATTR_FILE_DATAALLOCSIZE: u32 = 0x400;
     pub(crate) const ATTR_FILE_LINKCOUNT: u32 = 0x0000_0001;
     pub(crate) const ATTR_FILE_ALLOCSIZE: u32 = 0x0000_0004;
     pub(crate) const ATTR_FILE_DATALENGTH: u32 = 0x0000_0200;
@@ -184,6 +191,7 @@ pub(crate) mod bulk_parser {
         pub(crate) link_count: u32,
         pub(crate) alloc_size: u64,
         pub(crate) data_len: u64,
+        pub(crate) clone_data: Option<(u64, u64)>,
     }
 
     #[inline]
@@ -370,6 +378,29 @@ pub(crate) mod bulk_parser {
                     data_len = v.max(0) as u64;
                 }
 
+                let data_alloc = if returned.fileattr & ATTR_FILE_DATAALLOCSIZE != 0 {
+                    read_unaligned_checked::<i64>(self.buf, &mut cursor, entry_end)
+                        .unwrap_or(0)
+                        .max(0) as u64
+                } else {
+                    0
+                };
+                let stream = if returned.forkattr & ATTR_CMNEXT_CLONEID != 0 {
+                    read_unaligned_checked::<u64>(self.buf, &mut cursor, entry_end).unwrap_or(0)
+                } else {
+                    0
+                };
+                let refs = if returned.forkattr & ATTR_CMNEXT_CLONE_REFCNT != 0 {
+                    read_unaligned_checked::<u32>(self.buf, &mut cursor, entry_end).unwrap_or(0)
+                } else {
+                    0
+                };
+                let clone_data = (refs > 1
+                    && stream != 0
+                    && file_id != 0
+                    && data_alloc > 0
+                    && data_alloc <= alloc_size)
+                    .then_some((stream, data_alloc));
                 let Some(name_bytes) = name_slice else {
                     continue;
                 };
@@ -385,6 +416,7 @@ pub(crate) mod bulk_parser {
                     link_count,
                     alloc_size,
                     data_len,
+                    clone_data,
                 });
             }
             None
@@ -406,14 +438,15 @@ pub(crate) mod bulk_parser {
 #[cfg(target_os = "macos")]
 mod macos_bulk {
     use super::bulk_parser::{
-        parse_bulk_entries, ATTR_CMN_DEVID, ATTR_CMN_ERROR, ATTR_CMN_FILEID, ATTR_CMN_FLAGS,
-        ATTR_CMN_MODTIME, ATTR_CMN_NAME, ATTR_CMN_OBJTYPE, ATTR_CMN_RETURNED_ATTRS,
-        ATTR_FILE_ALLOCSIZE, ATTR_FILE_DATALENGTH, ATTR_FILE_LINKCOUNT, SF_DATALESS, VDIR, VLNK,
-        VREG,
+        parse_bulk_entries, ATTR_CMNEXT_CLONEID, ATTR_CMNEXT_CLONE_REFCNT, ATTR_CMN_DEVID,
+        ATTR_CMN_ERROR, ATTR_CMN_FILEID, ATTR_CMN_FLAGS, ATTR_CMN_MODTIME, ATTR_CMN_NAME,
+        ATTR_CMN_OBJTYPE, ATTR_CMN_RETURNED_ATTRS, ATTR_FILE_ALLOCSIZE, ATTR_FILE_DATAALLOCSIZE,
+        ATTR_FILE_DATALENGTH, ATTR_FILE_LINKCOUNT, SF_DATALESS, VDIR, VLNK, VREG,
     };
     use super::*;
 
     const ATTR_BIT_MAP_COUNT: u16 = 5;
+    const FSOPT_ATTR_CMN_EXTENDED: u64 = 0x20;
     const FSOPT_NOFOLLOW: u64 = 0x1;
     const MAX_OPEN_FDS: usize = 64;
 
@@ -438,6 +471,31 @@ mod macos_bulk {
         ) -> libc::c_int;
     }
 
+    fn read_batch(fd: libc::c_int, attrs: &mut AttrList, buf: &mut [u8]) -> libc::c_int {
+        loop {
+            let extended = attrs.forkattr != 0;
+            let options = if extended {
+                FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED
+            } else {
+                FSOPT_NOFOLLOW
+            };
+            let ret =
+                unsafe { getattrlistbulk(fd, attrs, buf.as_mut_ptr().cast(), buf.len(), options) };
+            if ret >= 0
+                || !extended
+                || !matches!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::EINVAL | libc::ENOTSUP)
+                )
+            {
+                return ret;
+            }
+            // Older kernels and non-APFS volumes may reject extended attributes.
+            attrs.forkattr = 0;
+            attrs.fileattr &= !ATTR_FILE_DATAALLOCSIZE;
+        }
+    }
+
     pub fn scan_dir_entries(
         dir_path: &Path,
         root_dev: u64,
@@ -460,6 +518,7 @@ mod macos_bulk {
             hardlink_dedup_count: 0,
             dataless_file_count: 0,
             category_buckets: [CategoryBucket::default(); FileCategory::COUNT],
+            copies: Vec::new(),
             owned_hardlinks: Vec::new(),
             complete: true,
         };
@@ -504,8 +563,11 @@ mod macos_bulk {
                 | ATTR_CMN_ERROR,
             volattr: 0,
             dirattr: 0,
-            fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH,
-            forkattr: 0,
+            fileattr: ATTR_FILE_DATAALLOCSIZE
+                | ATTR_FILE_LINKCOUNT
+                | ATTR_FILE_ALLOCSIZE
+                | ATTR_FILE_DATALENGTH,
+            forkattr: ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_CLONE_REFCNT,
         };
 
         let mut min_top_bytes: u64 = 0;
@@ -522,15 +584,7 @@ mod macos_bulk {
                 });
                 break;
             }
-            let ret = unsafe {
-                getattrlistbulk(
-                    fd,
-                    &mut attr_list,
-                    buf.as_mut_ptr() as *mut libc::c_void,
-                    buf.len(),
-                    FSOPT_NOFOLLOW,
-                )
-            };
+            let ret = read_batch(fd, &mut attr_list, buf);
             if ret < 0 {
                 let err = std::io::Error::last_os_error();
                 out.complete = false;
@@ -589,6 +643,16 @@ mod macos_bulk {
                                 return;
                             }
                             out.owned_hardlinks.push(entry.file_id);
+                        }
+                        if let Some((stream, data)) = entry.clone_data {
+                            out.copies.push(CopyInfo {
+                                stream,
+                                inode: entry.file_id,
+                                data,
+                                category: FileCategory::ALL[cat_idx],
+                                name: Some(String::from_utf8_lossy(name_bytes).into_owned()),
+                                discount: 0,
+                            });
                         }
                         out.self_allocated_bytes =
                             out.self_allocated_bytes.saturating_add(entry.alloc_size);
@@ -708,8 +772,8 @@ mod macos_bulk {
                 | ATTR_CMN_ERROR,
             volattr: 0,
             dirattr: 0,
-            fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
-            forkattr: 0,
+            fileattr: ATTR_FILE_DATAALLOCSIZE | ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
+            forkattr: ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_CLONE_REFCNT,
         };
 
         loop {
@@ -724,15 +788,7 @@ mod macos_bulk {
                 });
                 break;
             }
-            let ret = unsafe {
-                getattrlistbulk(
-                    fd,
-                    &mut attr_list,
-                    buf.as_mut_ptr() as *mut libc::c_void,
-                    buf.len(),
-                    FSOPT_NOFOLLOW,
-                )
-            };
+            let ret = read_batch(fd, &mut attr_list, buf);
             if ret < 0 {
                 let err = std::io::Error::last_os_error();
                 out.complete = false;
@@ -790,6 +846,16 @@ mod macos_bulk {
                                 return;
                             }
                             out.owned_hardlinks.push(entry.file_id);
+                        }
+                        if let Some((stream, data)) = entry.clone_data {
+                            out.copies.push(CopyInfo {
+                                stream,
+                                inode: entry.file_id,
+                                data,
+                                category: FileCategory::ALL[cat_idx],
+                                name: None,
+                                discount: 0,
+                            });
                         }
                         out.allocated_bytes = out.allocated_bytes.saturating_add(entry.alloc_size);
                         out.category_buckets[cat_idx].allocated_bytes = out.category_buckets
@@ -872,8 +938,8 @@ mod macos_bulk {
                 | ATTR_CMN_ERROR,
             volattr: 0,
             dirattr: 0,
-            fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
-            forkattr: 0,
+            fileattr: ATTR_FILE_DATAALLOCSIZE | ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
+            forkattr: ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_CLONE_REFCNT,
         };
 
         loop {
@@ -884,15 +950,7 @@ mod macos_bulk {
                 }
             }
 
-            let ret = unsafe {
-                getattrlistbulk(
-                    fd,
-                    &mut attr_list,
-                    buf.as_mut_ptr() as *mut libc::c_void,
-                    buf.len(),
-                    FSOPT_NOFOLLOW,
-                )
-            };
+            let ret = read_batch(fd, &mut attr_list, buf);
             if ret < 0 {
                 let err = std::io::Error::last_os_error();
                 out.complete = false;
@@ -949,6 +1007,16 @@ mod macos_bulk {
                                 return;
                             }
                             out.owned_hardlinks.push(entry.file_id);
+                        }
+                        if let Some((stream, data)) = entry.clone_data {
+                            out.copies.push(CopyInfo {
+                                stream,
+                                inode: entry.file_id,
+                                data,
+                                category: FileCategory::ALL[cat_idx],
+                                name: None,
+                                discount: 0,
+                            });
                         }
                         out.allocated_bytes = out.allocated_bytes.saturating_add(entry.alloc_size);
                         out.category_buckets[cat_idx].allocated_bytes = out.category_buckets
@@ -1224,6 +1292,7 @@ mod fallback_scan {
             hardlink_dedup_count: 0,
             dataless_file_count: 0,
             category_buckets: [CategoryBucket::default(); FileCategory::COUNT],
+            copies: Vec::new(),
             owned_hardlinks: Vec::new(),
             complete: true,
         };
@@ -2015,6 +2084,7 @@ fn try_pop_or_steal(
 }
 
 struct WorkerMerge {
+    clones: CloneIndex,
     categories: [CategoryBucket; FileCategory::COUNT],
     dataless_file_count: u64,
     hardlink_owners: Vec<(u64, u32)>,
@@ -2196,6 +2266,7 @@ where
     let stealers: Arc<Vec<_>> = Arc::new(workers.iter().map(|w| w.stealer()).collect());
     let parker = Arc::new(WorkParker::new());
     let worker_merge = Arc::new(Mutex::new(WorkerMerge {
+        clones: CloneIndex::default(),
         categories: [CategoryBucket::default(); FileCategory::COUNT],
         dataless_file_count: 0,
         hardlink_owners: Vec::new(),
@@ -2241,6 +2312,7 @@ where
                 let mut bulk_buf = vec![0u8; 256 * 1024];
                 let mut local_categories = [CategoryBucket::default(); FileCategory::COUNT];
                 let mut local_dataless: u64 = 0;
+                let mut local_copies = Vec::new();
                 let mut local_hardlink_owners: Vec<(u64, u32)> = Vec::new();
 
                 let is_cancelled = || {
@@ -2327,6 +2399,9 @@ where
 
                             merge_category_buckets(&mut local_categories, &res.category_buckets);
                             local_dataless = local_dataless.saturating_add(res.dataless_file_count);
+                            if !res.copies.is_empty() {
+                                local_copies.push((bucket.node_id, res.copies));
+                            }
                             for ino in res.owned_hardlinks {
                                 local_hardlink_owners.push((ino, bucket.node_id));
                             }
@@ -2471,6 +2546,9 @@ where
 
                             merge_category_buckets(&mut local_categories, &sum.category_buckets);
                             local_dataless = local_dataless.saturating_add(sum.dataless_file_count);
+                            if !sum.copies.is_empty() {
+                                local_copies.push((bucket.node_id, sum.copies));
+                            }
                             for ino in sum.owned_hardlinks {
                                 local_hardlink_owners.push((ino, bucket.node_id));
                             }
@@ -2593,6 +2671,9 @@ where
                             merge_category_buckets(&mut local_categories, &direct.category_buckets);
                             local_dataless =
                                 local_dataless.saturating_add(direct.dataless_file_count);
+                            if !direct.copies.is_empty() {
+                                local_copies.push((node_id, direct.copies));
+                            }
                             for ino in direct.owned_hardlinks {
                                 local_hardlink_owners.push((ino, node_id));
                             }
@@ -2844,6 +2925,9 @@ where
                 merged.dataless_file_count =
                     merged.dataless_file_count.saturating_add(local_dataless);
                 merged.hardlink_owners.extend(local_hardlink_owners);
+                for (id, copies) in local_copies {
+                    merged.clones.dirs.entry(id).or_default().extend(copies);
+                }
             });
         }
     });
@@ -2854,10 +2938,11 @@ where
         .map(|c| c.load(Ordering::Relaxed))
         .unwrap_or(false);
 
-    let merged = Arc::try_unwrap(worker_merge)
+    let mut merged = Arc::try_unwrap(worker_merge)
         .map_err(|_| "internal lock error".to_string())?
         .into_inner()
         .unwrap();
+    merged.clones.ready = true;
     let file_categories = category_buckets_to_stats(&merged.categories);
 
     let mut nodes = Arc::try_unwrap(nodes)
@@ -2922,6 +3007,7 @@ where
         hardlink_dedup_count: hardlink_dedup.load(Ordering::Relaxed),
         dataless_file_count: merged.dataless_file_count,
         file_categories,
+        clones: merged.clones,
         hardlink_owners: merged.hardlink_owners,
         cancelled: was_cancelled,
     };

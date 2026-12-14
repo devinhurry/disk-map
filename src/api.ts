@@ -42,6 +42,7 @@ export async function openRoot(
   forceFull: boolean,
   includeCloud?: boolean,
   summarizeSmall?: boolean,
+  cloneMode = false,
 ): Promise<ViewPayload> {
   if (!isTauriRuntime()) {
     const demo = await loadDemoModule();
@@ -53,6 +54,7 @@ export async function openRoot(
     forceFull,
     includeCloud,
     summarizeSmall,
+    cloneMode,
   });
 }
 
@@ -61,6 +63,7 @@ export async function refreshIncremental(
   maxDepth: number,
   includeCloud?: boolean,
   summarizeSmall?: boolean,
+  cloneMode = false,
 ): Promise<ViewPayload> {
   if (!isTauriRuntime()) {
     const demo = await loadDemoModule();
@@ -71,6 +74,7 @@ export async function refreshIncremental(
     maxDepth,
     includeCloud,
     summarizeSmall,
+    cloneMode,
   });
 }
 
@@ -79,6 +83,7 @@ export async function refreshFull(
   maxDepth: number,
   includeCloud?: boolean,
   summarizeSmall?: boolean,
+  cloneMode = false,
 ): Promise<ViewPayload> {
   if (!isTauriRuntime()) {
     const demo = await loadDemoModule();
@@ -89,6 +94,7 @@ export async function refreshFull(
     maxDepth,
     includeCloud,
     summarizeSmall,
+    cloneMode,
   });
 }
 
@@ -433,7 +439,16 @@ export async function subscribeScanEvents(handlers: {
   };
 }
 
-export async function initialView(maxDepth:number):Promise<ViewPayload|null>{
-    if(!isTauriRuntime()){const demo=await loadDemoModule();return demo.demoOpenRoot(demo.DEMO_DEFAULT_ROOT,maxDepth,false);}
-    return invoke<ViewPayload|null>("initial_view",{maxDepth});
+export async function initialView(
+  maxDepth: number,
+  cloneMode?: boolean,
+  nodeId?: number,
+): Promise<ViewPayload | null> {
+  if (!isTauriRuntime()) {
+    const demo = await loadDemoModule();
+    return nodeId == null
+      ? demo.demoOpenRoot(demo.DEMO_DEFAULT_ROOT, maxDepth, false)
+      : demo.demoGetView(nodeId, maxDepth);
+  }
+  return invoke<ViewPayload | null>("initial_view", { maxDepth, cloneMode, nodeId });
 }

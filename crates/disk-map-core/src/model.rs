@@ -5,7 +5,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 use std::path::Path;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 8;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 9;
 pub const MAX_TOP_FILES_PER_DIR: usize = 12;
 
 fn default_path_purpose() -> PathPurpose {
@@ -316,6 +316,8 @@ pub struct ScanSnapshot {
     pub hardlink_owners: Vec<(u64, u32)>,
     #[serde(default)]
     pub cancelled: bool,
+    #[serde(default)]
+    pub(crate) clones: crate::clones::CloneIndex,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -671,6 +673,7 @@ impl ScanSnapshot {
             false
         });
 
+        self.clones.remap(&old_to_new);
         self.nodes = new_nodes;
         true
     }

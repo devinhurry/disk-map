@@ -572,6 +572,7 @@ mod tests {
             hardlink_dedup_count: 0,
             dataless_file_count: 0,
             file_categories: Vec::new(),
+            clones: Default::default(),
             hardlink_owners: Vec::new(),
             cancelled: false,
         };

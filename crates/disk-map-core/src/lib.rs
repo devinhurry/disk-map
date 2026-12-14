@@ -1,4 +1,5 @@
 pub mod actions;
+mod clones;
 pub mod compat;
 pub mod deletion;
 pub mod export;
@@ -1573,6 +1574,7 @@ mod tests {
             hardlink_dedup_count: 0,
             dataless_file_count: 0,
             file_categories: Vec::new(),
+            clones: Default::default(),
             hardlink_owners: Vec::new(),
             cancelled: false,
         };
@@ -1978,7 +1980,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_v4_lz4_header_fast_rejects_bad_magic_and_roundtrips() {
+    fn snapshot_lz4_header_fast_rejects_bad_magic_and_roundtrips() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         fs::create_dir_all(root.join("media")).unwrap();
@@ -1991,7 +1993,7 @@ mod tests {
         let cache = TempDir::new().unwrap();
         let saved = save_snapshot(cache.path(), &snap).unwrap();
 
-        // Verify 16-byte header: MAGIC="DMAP", version=4 LE, flags=1 (LZ4) LE, reserved=0 LE.
+        // Verify 16-byte header: MAGIC="DMAP", schema version LE, flags=1 (LZ4) LE, reserved=0 LE.
         let raw = fs::read(&saved).unwrap();
         assert!(raw.len() > 16);
         assert_eq!(&raw[0..4], b"DMAP");
@@ -2005,7 +2007,7 @@ mod tests {
         );
         assert_eq!(u32::from_le_bytes(raw[12..16].try_into().unwrap()), 0);
 
-        let loaded = load_snapshot(cache.path(), root).expect("v4 LZ4 snapshot should round-trip");
+        let loaded = load_snapshot(cache.path(), root).expect("LZ4 snapshot should round-trip");
         assert_eq!(loaded.schema_version, model::SNAPSHOT_SCHEMA_VERSION);
         assert_eq!(loaded.dataless_file_count, 7);
         assert_eq!(loaded.file_categories, snap.file_categories);
@@ -2014,6 +2016,22 @@ mod tests {
             loaded.nodes[0].total_allocated_bytes,
             snap.nodes[0].total_allocated_bytes
         );
+
+        // A v8 snapshot ends immediately before the clone index.
+        let mut old = raw[..16].to_vec();
+        old[4..8].copy_from_slice(&8u32.to_le_bytes());
+        snap.schema_version = 8;
+        let mut bytes = bincode::serialize(&snap).unwrap();
+        bytes.truncate(bytes.len() - bincode::serialized_size(&snap.clones).unwrap() as usize);
+        let mut encoder = lz4_flex::frame::FrameEncoder::new(old);
+        std::io::Write::write_all(&mut encoder, &bytes).unwrap();
+        fs::write(&saved, encoder.finish().unwrap()).unwrap();
+        let mut legacy = load_snapshot(cache.path(), root).unwrap();
+        assert_eq!(
+            legacy.nodes[0].total_allocated_bytes,
+            snap.nodes[0].total_allocated_bytes
+        );
+        assert!(!legacy.set_clone_mode(true));
 
         // Fast-reject wrong magic.
         let mut bad_magic = raw.clone();
@@ -2168,6 +2186,7 @@ mod tests {
             hardlink_dedup_count: 0,
             dataless_file_count: 0,
             file_categories: Vec::new(),
+            clones: Default::default(),
             hardlink_owners: vec![(101, 5), (202, grand_old), (303, first_alive_old)],
             cancelled: false,
         };

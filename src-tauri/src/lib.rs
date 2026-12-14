@@ -281,12 +281,14 @@ fn default_root() -> String {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn open_root(
     path: String,
     max_depth: usize,
     force_full: bool,
     include_cloud: Option<bool>,
     summarize_small: Option<bool>,
+    clone_mode: bool,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
@@ -309,8 +311,11 @@ async fn open_root(
             ..ScanOptions::default()
         };
 
-        let snap = if !force_full {
-            if let Some(mut cached) = load_snapshot(&cache_dir, &canonical) {
+        let mut snap = if !force_full {
+            if let Some(mut cached) =
+                load_snapshot(&cache_dir, &canonical).filter(|s| !clone_mode || s.has_clone_index())
+            {
+                cached.set_clone_mode(clone_mode);
                 // Immediately emit the cached snapshot so UI renders in <50ms.
                 let cached_view =
                     build_view_from_snapshot(&cached, 0, max_depth, &ledger_cache, false);
@@ -372,6 +377,7 @@ async fn open_root(
             let prog_cb = make_progress_emitter(app.clone(), scan_id, Arc::clone(&gen_for_task));
             run_full_scan_with_live(&canonical, &opts, prog_cb, live_cb)?
         };
+        snap.set_clone_mode(clone_mode);
 
         let is_latest = gen_for_task.load(Ordering::Acquire) == scan_id;
         if is_latest {
@@ -397,6 +403,7 @@ async fn refresh_incremental(
     max_depth: usize,
     include_cloud: Option<bool>,
     summarize_small: Option<bool>,
+    clone_mode: bool,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
@@ -417,7 +424,8 @@ async fn refresh_incremental(
         let inc_cloud = include_cloud.unwrap_or(snap.include_cloud);
         let sum_small = summarize_small.unwrap_or(snap.summarize_small);
         let stale = unix_now().saturating_sub(snap.full_verified_at_unix) > MAX_FULL_AGE_SECS;
-        let full_needed = snap.include_cloud != inc_cloud
+        let full_needed = (clone_mode && !snap.has_clone_index())
+            || snap.include_cloud != inc_cloud
             || snap.summarize_small != sum_small
             || stale
             || snap.cancelled;
@@ -452,7 +460,8 @@ async fn refresh_incremental(
                 cache_dir.clone(),
             );
             let prog_cb = make_progress_emitter(app.clone(), scan_id, Arc::clone(&gen_for_task));
-            let snap = run_full_scan_with_live(Path::new(&root_path), &opts, prog_cb, live_cb)?;
+            let mut snap = run_full_scan_with_live(Path::new(&root_path), &opts, prog_cb, live_cb)?;
+            snap.set_clone_mode(clone_mode);
             let is_latest = gen_for_task.load(Ordering::Acquire) == scan_id;
             if is_latest {
                 let _ = persist_snapshot(&cache_dir, &snap, &ledger_cache);
@@ -515,6 +524,7 @@ async fn refresh_incremental(
             }
             let cur_path = snap.node_path(current_node_id);
             run_incremental_scan_with_live(snap, &opts, prog_cb, live_cb)?;
+            snap.set_clone_mode(clone_mode);
             let next_id = snap.find_node_by_path(&cur_path).unwrap_or(0);
             let is_latest = gen_for_task.load(Ordering::Acquire) == scan_id;
             (
@@ -551,6 +561,7 @@ async fn refresh_full(
     max_depth: usize,
     include_cloud: Option<bool>,
     summarize_small: Option<bool>,
+    clone_mode: bool,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ViewPayload, String> {
@@ -596,7 +607,8 @@ async fn refresh_full(
             cache_dir.clone(),
         );
         let prog_cb = make_progress_emitter(app.clone(), scan_id, Arc::clone(&gen_for_task));
-        let snap = run_full_scan_with_live(Path::new(&root_path), &opts, prog_cb, live_cb)?;
+        let mut snap = run_full_scan_with_live(Path::new(&root_path), &opts, prog_cb, live_cb)?;
+        snap.set_clone_mode(clone_mode);
         let is_latest = gen_for_task.load(Ordering::Acquire) == scan_id;
         if is_latest {
             let _ = persist_snapshot(&cache_dir, &snap, &ledger_cache);
@@ -1640,14 +1652,30 @@ mod tests {
 #[tauri::command]
 async fn initial_view(
     max_depth: usize,
+    node_id: Option<u32>,
+    clone_mode: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Option<ViewPayload>, String> {
     let saved = state.snapshot.clone();
     let ledger = state.ledger_cache.clone();
+    let _write_lock = state.write_gate.lock().await;
     tauri::async_runtime::spawn_blocking(move || {
-        Ok(lock_read(&saved)
-            .as_ref()
-            .map(|s| build_view_from_snapshot(s, 0, max_depth, &ledger, false)))
+        let mut guard = lock_write(&saved);
+        let Some(snap) = guard.as_mut() else {
+            return Ok(None);
+        };
+        if let Some(enabled) = clone_mode {
+            if !snap.set_clone_mode(enabled) && node_id.is_some() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(build_view_from_snapshot(
+            snap,
+            node_id.unwrap_or(0),
+            max_depth,
+            &ledger,
+            false,
+        )))
     })
     .await
     .map_err(|e| e.to_string())?

@@ -55,7 +55,13 @@ fn prepare_hardlinks_for_refresh(
     hardlinks
 }
 
-fn prune_dead_hardlink_owners(snapshot: &mut ScanSnapshot) {
+fn install_full_scan(snapshot: &mut ScanSnapshot, mut fresh: ScanSnapshot) {
+    fresh.set_clone_mode(snapshot.clone_mode());
+    *snapshot = fresh;
+}
+
+fn reconcile_shared_files(snapshot: &mut ScanSnapshot) {
+    snapshot.rebalance_clones();
     let nodes = &snapshot.nodes;
     snapshot
         .hardlink_owners
@@ -392,7 +398,7 @@ where
         || snapshot.cancelled
     {
         let fresh = run_full_scan_with_live(&root, options, progress_cb, live_cb)?;
-        *snapshot = fresh;
+        install_full_scan(snapshot, fresh);
         return Ok(());
     }
 
@@ -417,7 +423,7 @@ where
 
     if delta.needs_full_rescan {
         let fresh = run_full_scan_with_live(&root, options, progress_cb, live_cb)?;
-        *snapshot = fresh;
+        install_full_scan(snapshot, fresh);
         return Ok(());
     }
 
@@ -457,7 +463,7 @@ where
         .any(|d| d.recursive && is_within_root(&snapshot.root_path, &d.path))
     {
         let fresh = run_full_scan_with_live(&root, options, progress_cb, live_cb)?;
-        *snapshot = fresh;
+        install_full_scan(snapshot, fresh);
         return Ok(());
     }
 
@@ -532,7 +538,7 @@ where
                     // Replaced by a regular file or symlink -> treat as removed directory.
                     if node_id == 0 {
                         let fresh = run_full_scan_with_live(&root, options, progress_cb, live_cb)?;
-                        *snapshot = fresh;
+                        install_full_scan(snapshot, fresh);
                         return Ok(());
                     }
                     snapshot
@@ -565,7 +571,7 @@ where
                     // Directory was removed: detach from parent and mark dead.
                     if node_id == 0 {
                         let fresh = run_full_scan_with_live(&root, options, progress_cb, live_cb)?;
-                        *snapshot = fresh;
+                        install_full_scan(snapshot, fresh);
                         return Ok(());
                     }
                     snapshot
@@ -686,7 +692,7 @@ where
         }
     }
 
-    prune_dead_hardlink_owners(snapshot);
+    reconcile_shared_files(snapshot);
     snapshot.compact_if_needed();
 
     // Prune stale errors only when the path is confirmed NotFound; preserve PermissionDenied/EPERM errors.
@@ -769,7 +775,7 @@ pub fn refresh_subtree_cancellable(
                     .children
                     .retain(|&c| c != node_id);
                 snapshot.recompute_to_root(pid);
-                prune_dead_hardlink_owners(snapshot);
+                reconcile_shared_files(snapshot);
                 let final_pid = if snapshot.compact_if_needed() {
                     snapshot.find_node_by_path(&parent_path).unwrap_or(0)
                 } else {
@@ -796,7 +802,7 @@ pub fn refresh_subtree_cancellable(
                     .children
                     .retain(|&c| c != node_id);
                 snapshot.recompute_to_root(pid);
-                prune_dead_hardlink_owners(snapshot);
+                reconcile_shared_files(snapshot);
                 let final_pid = if snapshot.compact_if_needed() {
                     snapshot.find_node_by_path(&parent_path).unwrap_or(0)
                 } else {
@@ -860,7 +866,7 @@ pub fn refresh_subtree_cancellable(
         snapshot.cancelled = true;
         snapshot.nodes[0].complete = false;
     }
-    prune_dead_hardlink_owners(snapshot);
+    reconcile_shared_files(snapshot);
     let final_id = if snapshot.compact_if_needed() {
         snapshot.find_node_by_path(&target_str).unwrap_or(0)
     } else {
@@ -918,7 +924,7 @@ pub fn expand_node_subtree_cancellable(
             snapshot.cancelled = true;
             snapshot.nodes[0].complete = false;
         }
-        prune_dead_hardlink_owners(snapshot);
+        reconcile_shared_files(snapshot);
         snapshot.compact_if_needed();
     }
     Ok(true)
@@ -946,6 +952,7 @@ pub fn apply_path_removed(snapshot: &mut ScanSnapshot, removed_path: &Path) {
                     .children
                     .retain(|&c| c != node_id);
                 snapshot.recompute_to_root(pid);
+                snapshot.rebalance_clones();
                 return;
             }
         }
@@ -960,6 +967,9 @@ pub fn apply_path_removed(snapshot: &mut ScanSnapshot, removed_path: &Path) {
                 .position(|f| Some(f.name.as_ref()) == removed_path.file_name())
             {
                 let file = node.top_files.remove(index);
+                if let Some(copies) = snapshot.clones.dirs.get_mut(&pid) {
+                    copies.retain(|c| c.name.as_ref() != Some(&file.name));
+                }
                 node.self_logical_bytes =
                     node.self_logical_bytes.saturating_sub(file.logical_bytes);
                 node.self_allocated_bytes = node
@@ -967,6 +977,7 @@ pub fn apply_path_removed(snapshot: &mut ScanSnapshot, removed_path: &Path) {
                     .saturating_sub(file.allocated_bytes);
                 node.direct_file_count = node.direct_file_count.saturating_sub(1);
                 snapshot.recompute_to_root(pid);
+                snapshot.rebalance_clones();
             }
         }
     }
@@ -1016,6 +1027,7 @@ fn refresh_fast_summarized_node(
         }
     };
     push_errors(&mut snapshot.errors, sum.errors);
+    snapshot.clones.replace(node_id, sum.copies);
     record_owned_hardlinks(snapshot, node_id, sum.owned_hardlinks);
 
     let node = &mut snapshot.nodes[node_id as usize];
@@ -1054,6 +1066,7 @@ fn refresh_node_shallow(
             None,
         ),
     };
+    snapshot.clones.replace(node_id, direct.copies);
     record_owned_hardlinks(snapshot, node_id, direct.owned_hardlinks);
 
     // Map existing alive child dirs by name -> (child_id, ino).
@@ -1245,6 +1258,7 @@ fn refresh_node_recursive(
             cancel,
         );
         push_errors(&mut snapshot.errors, direct.errors);
+        snapshot.clones.replace(cur_id, direct.copies);
         record_owned_hardlinks(snapshot, cur_id, direct.owned_hardlinks);
 
         let mut child_ids = Vec::with_capacity(direct.subdirs.len());
@@ -1293,6 +1307,7 @@ fn refresh_node_recursive(
                     cancel,
                 );
                 push_errors(&mut snapshot.errors, sum.errors);
+                snapshot.clones.replace(cid, sum.copies);
                 record_owned_hardlinks(snapshot, cid, sum.owned_hardlinks);
                 let child_node = &mut snapshot.nodes[cid as usize];
                 child_node.self_allocated_bytes = sum.allocated_bytes;

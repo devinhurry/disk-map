@@ -211,3 +211,74 @@ fn expanding_a_group_does_not_recount_hardlinks_owned_outside_it() {
     refresh_subtree(&mut snapshot, &root.join("node_modules")).unwrap();
     assert_eq!(totals(&snapshot), initial);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn clone_shares_survive_toggle_cache_expansion_refresh_and_removal() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let group = root.join("node_modules/pkg/deep");
+    fs::create_dir_all(&group).unwrap();
+    let original = root.join("source.bin");
+    let cloned = group.join("copy.bin");
+    write(&original);
+    write(&root.join("same-content.bin"));
+    assert!(std::process::Command::new("/bin/cp")
+        .arg("-c")
+        .arg(&original)
+        .arg(&cloned)
+        .status()
+        .unwrap()
+        .success());
+    let mut snap = run_full_scan(&root, &ScanOptions::default(), |_| {}).unwrap();
+    // A separate scan of one side must not discount an out-of-scope copy.
+    let mut single = run_full_scan(&group, &ScanOptions::default(), |_| {}).unwrap();
+    let single_raw = totals(&single);
+    assert!(single.set_clone_mode(true));
+    assert_eq!(totals(&single), single_raw);
+    let history = TempDir::new().unwrap();
+    let meta = disk_map_core::pin_history_baseline(history.path(), &snap, None).unwrap();
+    let baseline = disk_map_core::load_history_baseline(history.path(), &root, &meta.id).unwrap();
+    let raw = totals(&snap);
+    assert!(snap.set_clone_mode(true));
+    let shared = totals(&snap);
+    assert_eq!(
+        disk_map_core::compute_snapshot_diff(&snap, &baseline).net_delta_bytes,
+        0
+    );
+    let view = snap.build_view(0, 3, measure_volume(&root, shared.0, false));
+    assert_eq!(view.tree.allocated_bytes, shared.0);
+    assert_eq!(view.current_allocated_bytes, shared.0);
+    assert_eq!(raw.0 - shared.0, 8192);
+    assert_eq!(shared.1, 3);
+    assert_eq!(
+        snap.nodes[0]
+            .top_files
+            .iter()
+            .find(|f| f.name == "source.bin")
+            .unwrap()
+            .allocated_bytes,
+        4096
+    );
+    assert!(snap.set_clone_mode(false));
+    assert_eq!(totals(&snap), raw);
+    assert!(snap.set_clone_mode(true));
+    let cache = TempDir::new().unwrap();
+    save_snapshot(cache.path(), &snap).unwrap();
+    let mut snap = load_snapshot(cache.path(), &root).unwrap();
+    assert!(snap.clone_mode());
+    let grouped = id(&snap, "node_modules");
+    assert!(expand_node_subtree(&mut snap, grouped).unwrap());
+    assert_eq!(totals(&snap), shared);
+    refresh_subtree(&mut snap, &group).unwrap();
+    assert_eq!(totals(&snap), shared);
+    fs::remove_file(&original).unwrap();
+    apply_path_removed(&mut snap, &original);
+    assert_eq!(totals(&snap).0, shared.0);
+    assert_eq!(
+        snap.nodes[id(&snap, "node_modules/pkg/deep") as usize].top_files[0].allocated_bytes,
+        8192
+    );
+    assert!(snap.set_clone_mode(false));
+    assert_eq!(totals(&snap).0, shared.0);
+}

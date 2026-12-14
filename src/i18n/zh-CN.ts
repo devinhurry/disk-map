@@ -49,6 +49,8 @@ export const zhCN: Messages = {
       volumeFreeOfTotal: (free: string, total: string) => `可用 ${free} / ${total}`,
       exportHtml: "导出离线 HTML 快照...",
       openFda: "打开完全磁盘访问权限设置",
+      cloneMode: "实际占用（估算）",
+      cloneHint: "完全共享的数据由各副本平分。部分共享的文件仍可能多算。",
       summarizeSmall: "合并小文件目录",
       includeCloud: "包含桌面与云盘",
       theme: "主题",
