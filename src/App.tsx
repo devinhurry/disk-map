@@ -1,3 +1,4 @@
+import { MiddleEllipsis } from "./components/MiddleEllipsis";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelScan,
@@ -1496,7 +1497,7 @@ export function App() {
                               title={view.breadcrumbs[0].name}
                               onClick={() => handleNavigateNode(view.breadcrumbs[0].id)}
                             >
-                              {view.breadcrumbs[0].name}
+                              <MiddleEllipsis text={view.breadcrumbs[0].name} />
                             </button>
                           </span>
 
@@ -1527,7 +1528,7 @@ export function App() {
                                     title={ancestor.path}
                                     onClick={() => handleNavigateNode(ancestor.id)}
                                   >
-                                    {ancestor.name}
+                                    <MiddleEllipsis text={ancestor.name} />
                                   </button>
                                 ))}
                               </div>
@@ -1546,7 +1547,7 @@ export function App() {
                                   onClick={() => !isLast && handleNavigateNode(crumb.id)}
                                   disabled={isLast}
                                 >
-                                  {crumb.name}
+                                  <MiddleEllipsis text={crumb.name} />
                                 </button>
                               </span>
                             );
@@ -1565,7 +1566,7 @@ export function App() {
                                 onClick={() => !isLast && handleNavigateNode(crumb.id)}
                                 disabled={isLast}
                               >
-                                {crumb.name}
+                                <MiddleEllipsis text={crumb.name} />
                               </button>
                             </span>
                           );
@@ -1699,7 +1700,9 @@ export function App() {
                                     )}
                                   </span>
                                   <span className="search-result-text">
-                                    <span className="search-result-name">{displayName}</span>
+                                    <span className="search-result-name">
+                                      <MiddleEllipsis text={displayName} />
+                                    </span>
                                     <span className="search-result-path">{relPath}</span>
                                   </span>
                                   <span className="search-result-size">

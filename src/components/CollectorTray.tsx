@@ -1,3 +1,4 @@
+import { MiddleEllipsis } from "./MiddleEllipsis";
 import { useEffect, useMemo, useState } from "react";
 import { inspectTrashBatch } from "../api";
 import { useI18n } from "../i18n";
@@ -112,7 +113,7 @@ export function CollectorTray({
                 <li key={item.path} className="collector-list-row">
                   <div className="collector-item-main">
                     <span className="collector-item-name" title={item.name}>
-                      {item.name}
+                      <MiddleEllipsis text={item.name} />
                     </span>
                     <span className="collector-item-path" title={item.path}>
                       {item.path}
@@ -236,7 +237,7 @@ export function CollectorTray({
                       <div key={item.path} className="batch-preflight-item">
                         <div className="batch-preflight-top">
                           <span className="batch-preflight-name" title={item.name}>
-                            {item.name}
+                            <MiddleEllipsis text={item.name} />
                           </span>
                           <span className={`purpose-pill purpose-${purpose}`}>
                             {messages.purpose[purpose].label}

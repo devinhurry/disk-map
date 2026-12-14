@@ -1,3 +1,4 @@
+import { MiddleEllipsis } from "./MiddleEllipsis";
 import { useMemo, useState } from "react";
 import { localizeNodeName, useI18n } from "../i18n";
 import type {
@@ -698,10 +699,12 @@ export function DiskDetailsView({
                               className="row-link"
                               onClick={() => onDrillDown(row.node_id!)}
                             >
-                              {displayName}
+                              <MiddleEllipsis text={displayName} />
                             </button>
                           ) : (
-                            <span className="row-filename">{displayName}</span>
+                            <span className="row-filename">
+                              <MiddleEllipsis text={displayName} />
+                            </span>
                           )}
                           <span className="row-subpath" title={row.path}>
                             {row.path}

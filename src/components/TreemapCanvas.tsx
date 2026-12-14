@@ -1,3 +1,5 @@
+import { MiddleEllipsis } from "./MiddleEllipsis";
+import { middleEllipsis } from "../utils/ellipsis";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { localizeNodeName, useI18n, type Messages } from "../i18n";
 import type { ResolvedTheme } from "../theme";
@@ -726,7 +728,7 @@ export function TreemapCanvas({
                       )}
                     </>
                   ) : (
-                    localizeNodeName(hoveredBox.node, messages)
+                    <MiddleEllipsis text={localizeNodeName(hoveredBox.node, messages)} />
                   )}
                 </div>
                 <div className="tooltip-meta">
@@ -840,7 +842,7 @@ function drawNodeLabel(
   const isFolded = Boolean(node.folded_segments && node.folded_segments.length > 1);
 
   if (!isFolded) {
-    const fitted = fitText(ctx, localizeNodeName(node, messages), maxWidth);
+    const fitted = fitName(ctx, localizeNodeName(node, messages), maxWidth);
     ctx.fillStyle = palette.text;
     ctx.fillText(fitted, x, y);
     return ctx.measureText(fitted).width;
@@ -851,7 +853,7 @@ function drawNodeLabel(
     node.kind === "directory" && node.aggregated
       ? `${baseChain} · ${messages.summary.suffix}`
       : baseChain;
-  const fitted = fitText(ctx, fullChain, maxWidth);
+  const fitted = fitName(ctx, fullChain, maxWidth);
   const parts = fitted.split(" / ");
   let cursorX = x;
 
@@ -870,6 +872,10 @@ function drawNodeLabel(
   });
 
   return cursorX - x;
+}
+
+function fitName(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  return middleEllipsis(text, maxWidth, value => ctx.measureText(value).width);
 }
 
 function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {

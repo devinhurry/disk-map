@@ -3595,3 +3595,13 @@ input {
   margin: 16px 0;
   font-size: 13px;
 }
+
+/* Measured filename labels preserve both ends instead of CSS tail ellipsis. */
+.middle-ellipsis {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+}

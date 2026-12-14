@@ -1,3 +1,4 @@
+import { MiddleEllipsis } from "./MiddleEllipsis";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import type { PathPurpose, TreeItemKind } from "../types";
@@ -114,7 +115,7 @@ export function ContextMenu({
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="context-menu-header" title={target.path}>
-        {target.displayName}
+        <MiddleEllipsis text={target.displayName} />
       </div>
 
       {isSummary && onViewAllInDetails && (

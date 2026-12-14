@@ -1,3 +1,4 @@
+import { MiddleEllipsis } from "./MiddleEllipsis";
 import { useState } from "react";
 import { localizeNodeName, useI18n } from "../i18n";
 import type { DeepCulprit, TreemapNodeView } from "../types";
@@ -71,7 +72,7 @@ export function DetailSidebar({
       <div className="sidebar-header">
         <div className="sidebar-title-wrap">
           <h2 className="sidebar-title" title={displayName}>
-            {displayName}
+            <MiddleEllipsis text={displayName} />
           </h2>
           {isDirectory && !isRoot && (
             <button
@@ -346,7 +347,7 @@ export function DetailSidebar({
                           }}
                         >
                           <span className="child-row-name" title={childLabel}>
-                            {childLabel}
+                            <MiddleEllipsis text={childLabel} />
                           </span>
                           <span className="child-row-size">{formatItemBytes(child)}</span>
                         </button>
@@ -376,7 +377,9 @@ export function DetailSidebar({
                         >
                           <span className="culprit-path-wrap">
                             {prefix && <span className="culprit-path-prefix">{prefix}</span>}
-                            <span className="culprit-path-leaf">{leaf}</span>
+                            <span className="culprit-path-leaf">
+                              <MiddleEllipsis text={leaf} />
+                            </span>
                           </span>
                           <span className="child-row-size">
                             {formatBytes(culprit.allocated_bytes)}

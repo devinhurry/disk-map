@@ -1,3 +1,4 @@
+import { MiddleEllipsis } from "./MiddleEllipsis";
 import { useCallback, useEffect, useState } from "react";
 import { getSnapshotDiff, listHistoryBaselines, pinHistoryBaseline } from "../api";
 import { useI18n } from "../i18n";
@@ -224,7 +225,7 @@ export function GrowthDiffView({
                           <li key={entry.key} className="growth-row">
                             <div className="growth-row-main">
                               <span className="growth-row-name" title={entry.name}>
-                                {entry.name}
+                                <MiddleEllipsis text={entry.name} />
                               </span>
                               <span className="growth-row-path" title={entry.path}>
                                 {entry.relative_path || entry.path}
@@ -271,7 +272,7 @@ export function GrowthDiffView({
                         <li key={entry.key} className="growth-row">
                           <div className="growth-row-main">
                             <span className="growth-row-name" title={entry.name}>
-                              {entry.name}
+                              <MiddleEllipsis text={entry.name} />
                             </span>
                             <span className="growth-row-path" title={entry.path}>
                               {entry.relative_path || entry.path}

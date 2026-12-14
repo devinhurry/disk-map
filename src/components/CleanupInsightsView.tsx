@@ -1,3 +1,4 @@
+import { MiddleEllipsis } from "./MiddleEllipsis";
 import { useEffect, useMemo, useState } from "react";
 import { getCleanupInsights } from "../api";
 import { useI18n } from "../i18n";
@@ -177,7 +178,7 @@ export function CleanupInsightsView({
                             <div className="insight-item-main">
                               <div className="insight-item-name-line">
                                 <span className="insight-item-name" title={item.name}>
-                                  {item.name}
+                                  <MiddleEllipsis text={item.name} />
                                 </span>
                                 <span className="insight-item-age">{ageText}</span>
                               </div>

@@ -1,3 +1,4 @@
+import { MiddleEllipsis } from "./MiddleEllipsis";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import type { ThemePreference } from "../theme";
@@ -267,7 +268,7 @@ export function TopHeader({
                 }
               }}
             >
-              <h1 className="root-title">{rootName || "Disk Map"}</h1>
+              <h1 className="root-title"><MiddleEllipsis text={rootName || "Disk Map"} /></h1>
               <svg
                 className="root-switcher-chevron"
                 width="16"
