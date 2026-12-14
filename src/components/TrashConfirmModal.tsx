@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { inspectTrashTarget } from "../api";
 import { useI18n } from "../i18n";
 import type { TrashPreflight } from "../types";
@@ -22,6 +22,7 @@ export function TrashConfirmModal({
   onConfirm,
 }: TrashConfirmModalProps) {
   const { locale, messages } = useI18n();
+  const confirmationId = useId();
   const [typed, setTyped] = useState("");
   const [permanent, setPermanent] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -170,9 +171,12 @@ export function TrashConfirmModal({
         </div>
 
         {preflight?.is_dir && (
-          <label className="delete-name-label">
-            {messages.port.typeName} <code>{preflight.name}</code>
+          <div className="delete-name-label">
+            <label htmlFor={confirmationId}>{messages.port.typeName}</label>
+            <code id={`${confirmationId}-name`}>{preflight.name}</code>
             <input
+              id={confirmationId}
+              aria-describedby={`${confirmationId}-name`}
               autoFocus
               value={typed}
               disabled={busy}
@@ -184,7 +188,7 @@ export function TrashConfirmModal({
                   onConfirm(preflight.token!, typed, permanent);
               }}
             />
-          </label>
+          </div>
         )}
         <label className="permanent-option">
           <input

@@ -1,5 +1,5 @@
 import { MiddleEllipsis } from "./MiddleEllipsis";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { inspectTrashBatch } from "../api";
 import { useI18n } from "../i18n";
 import type { CollectorItem, TrashPreflight } from "../types";
@@ -21,6 +21,7 @@ export function CollectorTray({
   onConfirmBatchTrash,
 }: CollectorTrayProps) {
   const { locale, messages } = useI18n();
+  const confirmationPrefix = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -229,6 +230,7 @@ export function CollectorTray({
                 <div className="batch-preflight-list">
                   {items.map((item) => {
                     const pf = preflightByPath.get(item.path);
+                    const confirmationId = `${confirmationPrefix}-${encodeURIComponent(item.path)}`;
                     const purpose = pf?.purpose ?? item.purpose;
                     const handles = pf?.active_handles ?? [];
                     const hasHardlinks = Boolean(pf && pf.hardlinked_files > 0);
@@ -249,7 +251,24 @@ export function CollectorTray({
                         <div className="batch-preflight-path" title={item.path}>
                           {item.path}
                         </div>
-                        {item.kind==="directory"&&<label className="delete-name-label">{messages.port.typeName} <code>{item.name}</code><input value={confirmations[item.path]??""} disabled={busy} autoComplete="off" spellCheck={false} onChange={event=>setConfirmations(previous=>({...previous,[item.path]:event.target.value}))}/></label>}
+                        {item.kind === "directory" && (
+                          <div className="delete-name-label">
+                            <label htmlFor={confirmationId}>{messages.port.typeName}</label>
+                            <code id={`${confirmationId}-name`}>{item.name}</code>
+                            <input
+                              id={confirmationId}
+                              aria-describedby={`${confirmationId}-name`}
+                              value={confirmations[item.path] ?? ""}
+                              disabled={busy}
+                              autoComplete="off"
+                              spellCheck={false}
+                              onChange={(event) => setConfirmations((previous) => ({
+                                ...previous,
+                                [item.path]: event.target.value,
+                              }))}
+                            />
+                          </div>
+                        )}
 
                         {(hasHardlinks || hasSparse) && pf && (
                           <div className="batch-preflight-caveat">
