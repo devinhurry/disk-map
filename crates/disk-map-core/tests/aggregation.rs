@@ -90,7 +90,7 @@ fn dense_directories_are_detected_without_collapsing_mixed_large_files() {
     }
     let grouped = run_full_scan(root, &ScanOptions::default(), |_| {}).unwrap();
     assert!(grouped.nodes[id(&grouped, "dense") as usize].aggregated);
-    assert!(grouped.nodes[id(&grouped, "mixed") as usize].aggregated == false);
+    assert!(!grouped.nodes[id(&grouped, "mixed") as usize].aggregated);
 
     let detailed = run_full_scan(
         root,
@@ -118,7 +118,7 @@ fn opening_and_refreshing_grouped_directories_preserves_ids_and_other_branches()
     let initial = totals(&snapshot);
     let baseline = snapshot.fsevent_id;
     expand_node_subtree(&mut snapshot, git_id).unwrap();
-    assert!(snapshot.nodes[git_id as usize].aggregated == false);
+    assert!(!snapshot.nodes[git_id as usize].aggregated);
     assert_eq!(id(&snapshot, ".git"), git_id);
     assert_eq!(id(&snapshot, "other"), other_id);
     assert_eq!(snapshot.fsevent_id, baseline);
@@ -169,7 +169,7 @@ fn nested_events_update_grouped_owner_and_unchanged_refresh_reuses_it() {
         |_| {},
     )
     .unwrap();
-    assert!(snapshot.nodes.iter().all(|node| node.aggregated == false));
+    assert!(snapshot.nodes.iter().all(|node| !node.aggregated));
     assert_eq!(totals(&snapshot), before);
 }
 

@@ -2,6 +2,44 @@ export type ScanMode = "full" | "incremental" | "subtree_refresh";
 
 export type TreeItemKind = "directory" | "file" | "summary";
 
+export type SummaryKind = "git" | "other_items" | "loose_files";
+
+export type FileCategory =
+  | "video"
+  | "audio"
+  | "image"
+  | "archive_installer"
+  | "disk_image_vm"
+  | "model_weights"
+  | "code_text"
+  | "document"
+  | "binary_lib"
+  | "other";
+
+export interface FileCategoryStat {
+  category: FileCategory;
+  allocated_bytes: number;
+  file_count: number;
+}
+
+export interface ApfsLocalSnapshot {
+  name: string;
+  xid: number;
+  date: string;
+  purgeable: boolean;
+}
+
+export interface MountedVolume {
+  mount_point: string;
+  name: string;
+  device: string;
+  fs_type: string;
+  total_bytes: number;
+  available_bytes: number;
+  is_internal: boolean;
+  is_data_volume: boolean;
+}
+
 export interface BreadcrumbItem {
   id: number;
   name: string;
@@ -17,6 +55,7 @@ export interface VolumeSummary {
   system_reserved_bytes: number;
   available_bytes: number;
   purgeable_bytes: number;
+  scanned_overcount_bytes?: number;
 }
 
 export interface TreemapNodeView {
@@ -33,6 +72,8 @@ export interface TreemapNodeView {
   mtime_secs: number;
   complete: boolean;
   aggregated?: boolean;
+  purpose?: PathPurpose;
+  summary_kind?: SummaryKind | null;
   children: TreemapNodeView[];
 }
 
@@ -47,6 +88,7 @@ export interface DeepCulprit {
   allocated_bytes: number;
   share_pct: number;
   file_count: number;
+  purpose?: PathPurpose;
 }
 
 export interface DiskRowItem {
@@ -63,6 +105,8 @@ export interface DiskRowItem {
   mtime_secs: number;
   complete: boolean;
   aggregated?: boolean;
+  purpose?: PathPurpose;
+  summary_kind?: SummaryKind | null;
 }
 
 export interface ExcludedEntry {
@@ -92,6 +136,7 @@ export interface PhysicalLedger {
   data_volume_used_bytes: number | null;
   same_data_volume: boolean;
   containers: ApfsContainerLedger[];
+  local_snapshots?: ApfsLocalSnapshot[];
 }
 
 export interface AccessError {
@@ -119,6 +164,115 @@ export type PathPurpose =
   | "model_weights"
   | "general";
 
+export type InsightGroupId =
+  | "rebuildable_cache"
+  | "build_output"
+  | "model_weights"
+  | "large_installers";
+
+export type InsightRisk = "low" | "medium" | "caution";
+
+export interface InsightItem {
+  key: string;
+  node_id: number | null;
+  parent_node_id: number;
+  name: string;
+  path: string;
+  relative_path: string;
+  kind: TreeItemKind;
+  allocated_bytes: number;
+  file_count: number;
+  mtime_secs: number;
+  age_days: number;
+  purpose: PathPurpose;
+}
+
+export interface InsightGroup {
+  id: InsightGroupId;
+  risk: InsightRisk;
+  total_bytes: number;
+  item_count: number;
+  items: InsightItem[];
+}
+
+export interface CleanupInsights {
+  total_reclaimable_bytes: number;
+  trash_bytes: number;
+  groups: InsightGroup[];
+}
+
+export interface HistoryBaselineMeta {
+  id: string;
+  root_path: string;
+  captured_at_unix: number;
+  total_bytes: number;
+  dir_count: number;
+  pinned: boolean;
+  label: string | null;
+}
+
+export interface DiffEntry {
+  key: string;
+  node_id: number | null;
+  name: string;
+  path: string;
+  relative_path: string;
+  current_bytes: number;
+  baseline_bytes: number;
+  delta_bytes: number;
+  purpose: PathPurpose;
+}
+
+export interface MovedDirEntry {
+  ino: number;
+  from_path: string;
+  to_path: string;
+  allocated_bytes: number;
+}
+
+export interface SnapshotDiff {
+  baseline: HistoryBaselineMeta;
+  current_total_bytes: number;
+  baseline_total_bytes: number;
+  net_delta_bytes: number;
+  top_grown: DiffEntry[];
+  top_shrunk: DiffEntry[];
+  moved_dirs: MovedDirEntry[];
+  growth_by_node_id: [number, number][];
+}
+
+export interface BatchTrashFailure {
+  path: string;
+  error: string;
+}
+
+export interface BatchTrashResult {
+  view: ViewPayload;
+  succeeded: string[];
+  failed: BatchTrashFailure[];
+  trashed_bytes: number;
+  trash_total_bytes: number;
+}
+
+export interface CollectorItem {
+  key: string;
+  path: string;
+  name: string;
+  allocatedBytes: number;
+  kind: TreeItemKind;
+  purpose: PathPurpose;
+}
+
+export type TreemapColorMode = "branch" | "purpose" | "age" | "growth";
+
+export type MenuAction =
+  | "menu-open-folder"
+  | "menu-export-html"
+  | "menu-open-trash"
+  | "menu-refresh"
+  | "menu-refresh-full"
+  | "menu-search";
+
 export interface ActiveHandle {
   pid: string;
   command: string;
@@ -126,7 +280,7 @@ export interface ActiveHandle {
 }
 
 export interface TrashPreflight {
-  token: string;
+  token?: string;
   path: string;
   name: string;
   is_dir: boolean;
@@ -148,6 +302,15 @@ export interface ScanProgress {
   scanned_bytes: number;
   errors: number;
   current_path: string;
+}
+
+export interface ScanStartedEvent {
+  scan_id: number;
+}
+
+export interface TaggedScanEvent<T> {
+  scan_id: number;
+  payload: T;
 }
 
 export interface ViewPayload {
@@ -179,4 +342,8 @@ export interface ViewPayload {
   summarize_small?: boolean;
   excluded_paths?: ExcludedEntry[];
   ledger?: PhysicalLedger | null;
+  dataless_file_count?: number;
+  file_categories?: FileCategoryStat[];
+  total_direct_rows?: number;
+  total_largest_files?: number;
 }

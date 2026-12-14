@@ -20,7 +20,7 @@
 
 ## 特性
 
-- **扫描一次，直接打开最新地图。** 通过 `getattrlistbulk` 多线程扫描，只保留最新结果。打开应用不自动扫描；点击刷新时结合 macOS `FSEvents` 更新变化目录。
+- **扫描一次，直接打开最新地图。** 通过 `getattrlistbulk` 多线程扫描保存最新地图，打开应用不自动扫描；点击刷新时结合 macOS `FSEvents` 更新变化目录。
 - **为深目录而生。** 自动深度按方块面积动态展开至多 6 层，自动合并单主导路径（`dev / github.com / fancive`），并在侧边栏列出「深层大户」一键直达。
 - **删除由你决定。** 可移到废纸篓或永久删除，目录须输入完整名称确认。删除前重新核对目标；删除后直接扣减缓存占用，不重扫父目录。
 - **共享 CLI 引擎。** 同源编译 `disk-map` 命令行工具，复用同一份增量缓存，方便脚本或 Agent 直接调用。
@@ -38,21 +38,25 @@
 
 ## 安装
 
-双击项目根目录的 `run.command`，即可从当前本地源码启动应用。脚本自动安装前端依赖，通过 Tauri 开发模式编译运行；源码修改后会自动更新。需要 Rust、Node.js 和 `pnpm`，按 Ctrl+C 停止。
+双击 `run.command`，从当前本地源码编译启动。需要 Rust 和 Node.js；脚本使用 `package.json` 指定的 pnpm 版本，可兼容系统中较旧的 pnpm。按 Ctrl+C 停止。使用脚本时，完全磁盘访问应授权给 `/System/Applications/Utilities/Terminal.app` 并重启 Terminal；安装版则授权给 Disk Map。
 
-开发构建和测试不生成调试符号，只生成 macOS 主程序需要的 Rust 库；保留增量编译，方便后续从源码快速启动。
+开发构建和测试关闭调试符号，仅生成 macOS 主程序需要的 Rust 库；保留增量编译。此 fork 启动时恢复最新地图，不自动扫描。[功能保留和限制](docs/FEATURE_PARITY.md) 包含更多说明。
 
-### 小文件目录汇总
+### Homebrew（推荐）
 
-默认将 `.git`、`node_modules`、Python 依赖与常见索引缓存合并为一个目录。其他目录直接包含至少 1,000 个文件，且至少 95% 不超过 128 KiB 时，也会合并。保留总占用、文件数和子目录数。已知的小文件目录暂不保存内部明细，进入时再展开；其他密集目录在地图中折叠展示。
+```bash
+# macOS 桌面应用
+brew install --cask fancive/tap/disk-map
 
-首次测量仍需读取子树元数据，采用同一个多线程原生扫描引擎，不额外运行 `du`。未变化时复用缓存；内部变化只更新所属汇总目录。权限错误仍标为不完整。此版缓存布局有变化，旧缓存需在下次刷新时重新扫描一次。
+# 独立命令行工具
+brew install --formula fancive/tap/disk-map
+```
 
-CLI 加 `--no-summarize-small` 可保留完整目录明细，例如 `disk-map scan ~/Downloads --no-summarize-small`。
+也可以在 [GitHub Releases](https://github.com/fancive/disk-map/releases/latest) 下载桌面应用或命令行工具。Apple 芯片选 `arm64`，Intel 选 `x64`。可用同一版本的 `SHA256SUMS.txt` 核对下载文件。
 
-### 应用与命令行
+### 从源码构建
 
-本 fork 的功能请从源码构建（需要 macOS、Rust、Node.js 20+ 与 `pnpm`）。上游原版预编译包见 [GitHub Releases](https://github.com/fancive/disk-map/releases)。
+需要 macOS、Rust、Node.js 22.12+ 和 `pnpm`。
 
 ```bash
 pnpm install
@@ -67,9 +71,7 @@ cargo build --release -p disk-map-cli
 ln -sf "$(pwd)/target/release/disk-map" ~/.local/bin/disk-map
 ```
 
-> **完全磁盘访问：** 使用 `run.command` 时，在 macOS「隐私与安全 → 完全磁盘访问」添加 `/System/Applications/Utilities/Terminal.app`，然后重新启动脚本。安装版则授权 Disk Map 应用。授权后刷新，以重新测量此前无权限的目录。
-
-[移植功能与限制](docs/FEATURE_PARITY.md) 包含 mac-treemap 功能移植及本地报告说明。上面的性能数据来自上游，并非本 fork 的新测试结果。
+> **完全磁盘访问权限**：如需扫描整个数据卷（`/System/Volumes/Data`）下的受限目录，可在应用右上角 `⋯` 菜单中打开系统权限设置，为 Disk Map 授权后执行一次全量重扫。
 
 ## 致谢
 

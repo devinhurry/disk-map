@@ -1,6 +1,6 @@
 # Mac Treemap → Disk Map
 
-The native app uses the existing Rust engine and controls. Upstream v0.2.1 is merged.
+The native app uses the existing Rust engine and controls. Upstream v0.3.1 and the subsequent App Store/signing updates through `477e9b4` are merged.
 
 ## Included from upstream
 
@@ -48,3 +48,12 @@ Regression checks cover cancellation, latest-cache replacement, sparse files, ro
 replacement, cached deletion deltas, typed confirmation and changed targets, deleted roots,
 partial-progress recovery, restored completeness, repeated hard-link refresh and accounting.
 Run `cargo test --locked --workspace` and `pnpm build`.
+
+## Upstream merge, 2026-12-14
+
+Retains upstream's compressed LZ4 snapshots, parallel incremental updates, category lenses,
+collector, growth baselines, CLI commands, multi-volume controls, native menu and read-only
+App Store target. Cache schema is 8 so older fork/upstream records are rejected before
+reading their different layouts. Directory-name confirmation also covers the collector.
+The native source launcher follows the pinned pnpm version (12.4.1) for the new lockfile.
+Development builds still omit symbols and unnecessary static/dynamic app libraries.

@@ -22,7 +22,9 @@ pub struct DeletePreview {
     pub hardlinked: u64,
 }
 
-fn digest(path: &Path) -> Result<(u64, Vec<(u64, u64)>, [u64; 4]), String> {
+type TargetDigest = (u64, Vec<(u64, u64)>, [u64; 4]);
+
+fn digest(path: &Path) -> Result<TargetDigest, String> {
     let started = Instant::now();
     let device = std::fs::symlink_metadata(path)
         .map_err(|e| e.to_string())?

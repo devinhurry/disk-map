@@ -20,9 +20,9 @@
 
 ## Highlights
 
-- **Scan once, reopen the latest map.** Multi-threaded `getattrlistbulk` scanning saves one latest map. Opening the app restores it without scanning; Refresh uses macOS `FSEvents` to update changed directories.
+- **Scan once, reopen the latest map.** Multi-threaded `getattrlistbulk` scanning saves the latest map. Opening the app restores it without scanning; Refresh uses macOS `FSEvents` to update changed directories.
 - **Built for deep trees.** Area-adaptive auto depth expands up to 6 levels where space allows, folds single-dominant directory chains (`dev / github.com / fancive`), and surfaces deep hotspots in the sidebar for one-click navigation.
-- **You control deletion.** Choose Trash or permanent deletion and type a directory’s name to confirm. Targets are checked again before deletion; the map subtracts their cached size without rescanning the parent.
+- **You control deletion.** Choose Trash or permanent deletion and type a directory’s name to confirm. Targets are checked again before deletion; the map subtracts cached contributions without rescanning the parent.
 - **Shared CLI engine.** Ships a standalone `disk-map` binary backed by the same incremental cache for scripts and coding agents.
 
 ## Benchmark
@@ -38,21 +38,25 @@ Measured on Apple M5 (10 cores) over **40,458 directories / 269,239 files (18.64
 
 ## Install
 
-Double-click `run.command` in the project root to run the current local source. It installs frontend dependencies and starts Tauri development mode, rebuilding as the source changes. Requires Rust, Node.js, and `pnpm`. Press Ctrl+C to stop.
+Double-click `run.command` to build and run the current local source. Requires Rust and Node.js; the launcher uses the pnpm version declared in `package.json`, even if the system pnpm is older. Stop with Ctrl+C. For Full Disk Access when using this launcher, grant access to `/System/Applications/Utilities/Terminal.app` and restart Terminal; installed builds use Disk Map’s own permission.
 
-Development builds and tests omit debug symbols and generate only the Rust library needed by the macOS executable. Incremental compilation stays enabled to keep subsequent source launches fast.
+Development builds and tests omit debug symbols and generate only the Rust library needed by the macOS executable. Incremental compilation remains enabled. This fork restores the latest map at startup without scanning. See [feature parity](docs/FEATURE_PARITY.md) for retained behavior and limits.
 
-### Small-file directory grouping
+### Homebrew (recommended)
 
-By default, `.git`, `node_modules`, Python dependencies and common index caches are measured as single directories. Other directories are grouped when they directly contain at least 1,000 files and at least 95% are no larger than 128 KiB. Totals and file/directory counts are retained. Known groups omit internal records until opened; other dense directories are folded in the map.
+```bash
+# macOS desktop app
+brew install --cask fancive/tap/disk-map
 
-The first measurement still reads subtree metadata using the same parallel native scanner, without a second `du` traversal. Unchanged groups reuse the cache; nested changes update their owning group. Permission errors remain incomplete. This version changes the cache layout, so older snapshots need one fresh scan when you next refresh.
+# Standalone CLI
+brew install --formula fancive/tap/disk-map
+```
 
-Use `disk-map scan ~/Downloads --no-summarize-small` to retain full directory detail from the CLI.
+Download the app or CLI for Apple silicon (`arm64`) or Intel (`x64`) from [GitHub Releases](https://github.com/fancive/disk-map/releases/latest). Verify the downloaded archive against `SHA256SUMS.txt` in the same release.
 
-### App and CLI
+### Build from source
 
-Build this fork from source for these features (requires macOS, Rust, Node.js 20+, and `pnpm`). Original upstream app and CLI packages remain available at [GitHub Releases](https://github.com/fancive/disk-map/releases).
+Requires macOS, Rust, Node.js 22.12+ and `pnpm`.
 
 ```bash
 pnpm install
@@ -67,9 +71,7 @@ cargo build --release -p disk-map-cli
 ln -sf "$(pwd)/target/release/disk-map" ~/.local/bin/disk-map
 ```
 
-> **Full Disk Access:** When using `run.command`, add `/System/Applications/Utilities/Terminal.app` in macOS Privacy & Security → Full Disk Access, then restart the launcher. For an installed app, grant access to Disk Map instead. Refresh after granting access to remeasure previously inaccessible paths.
-
-See [feature parity and limits](docs/FEATURE_PARITY.md) for the mac-treemap port and local reports. Historical benchmark numbers above are from upstream; they are not a new benchmark of this fork.
+> **Full Disk Access:** To inspect protected macOS locations (Mail, Messages, system containers) when scanning `/System/Volumes/Data`, grant Disk Map Full Disk Access via the top-right `⋯` menu, then run a full rescan.
 
 ## Credits
 

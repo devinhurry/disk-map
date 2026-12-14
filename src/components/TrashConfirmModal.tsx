@@ -181,7 +181,7 @@ export function TrashConfirmModal({
               onChange={(e) => setTyped(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !confirmDisabled)
-                  onConfirm(preflight.token, typed, permanent);
+                  onConfirm(preflight.token!, typed, permanent);
               }}
             />
           </label>
@@ -203,7 +203,7 @@ export function TrashConfirmModal({
             type="button"
             className="btn-danger-solid"
             onClick={() => {
-              if (preflight && !confirmDisabled) onConfirm(preflight.token, typed, permanent);
+              if (preflight && !confirmDisabled) onConfirm(preflight.token!, typed, permanent);
             }}
             disabled={confirmDisabled}
           >

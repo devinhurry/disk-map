@@ -10,7 +10,7 @@ export function formatBytes(bytes: number | null | undefined, decimals = 2): str
     value /= 1000;
     idx += 1;
   }
-  if (idx === 0) return `${Math.round(value)} B`;
+  if (idx === 0) return `${bytes < 0 ? "−" : ""}${Math.round(value)} B`;
   const formatted = Number(value.toFixed(decimals)).toString();
   return `${bytes < 0 ? "−" : ""}${formatted} ${units[idx]}`;
 }
