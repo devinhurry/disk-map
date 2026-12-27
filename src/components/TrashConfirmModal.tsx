@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { inspectTrashTarget } from "../api";
 import { useI18n } from "../i18n";
 import type { TrashPreflight } from "../types";
@@ -22,8 +22,6 @@ export function TrashConfirmModal({
   onConfirm,
 }: TrashConfirmModalProps) {
   const { locale, messages } = useI18n();
-  const confirmationId = useId();
-  const [typed, setTyped] = useState("");
   const [permanent, setPermanent] = useState(false);
   const [checking, setChecking] = useState(true);
   const [preflight, setPreflight] = useState<TrashPreflight | null>(null);
@@ -73,8 +71,7 @@ export function TrashConfirmModal({
     checking ||
     hasActiveHandles ||
     Boolean(preflightError) ||
-    !preflight?.token ||
-    (preflight.is_dir && typed !== preflight.name);
+    !preflight?.token;
 
   return (
     <div
@@ -170,26 +167,6 @@ export function TrashConfirmModal({
           ) : null}
         </div>
 
-        {preflight?.is_dir && (
-          <div className="delete-name-label">
-            <label htmlFor={confirmationId}>{messages.port.typeName}</label>
-            <code id={`${confirmationId}-name`}>{preflight.name}</code>
-            <input
-              id={confirmationId}
-              aria-describedby={`${confirmationId}-name`}
-              autoFocus
-              value={typed}
-              disabled={busy}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(e) => setTyped(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !confirmDisabled)
-                  onConfirm(preflight.token!, typed, permanent);
-              }}
-            />
-          </div>
-        )}
         <label className="permanent-option">
           <input
             type="checkbox"
@@ -200,14 +177,14 @@ export function TrashConfirmModal({
           {messages.port.permanent}
         </label>
         <div className="modal-actions">
-          <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>
+          <button type="button" className="btn-secondary" autoFocus onClick={onCancel} disabled={busy}>
             {messages.trashModal.cancel}
           </button>
           <button
             type="button"
             className="btn-danger-solid"
             onClick={() => {
-              if (preflight && !confirmDisabled) onConfirm(preflight.token!, typed, permanent);
+              if (preflight && !confirmDisabled) onConfirm(preflight.token!, preflight.name, permanent);
             }}
             disabled={confirmDisabled}
           >

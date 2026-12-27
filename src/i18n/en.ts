@@ -4,7 +4,6 @@ export const en = {
     logical: "Logical size",
     permanent: "Permanently delete",
     permanentWarning: "This bypasses Trash and cannot be undone.",
-    typeName: "Type the complete directory name:",
     empty: "Refresh to see disk usage",
   },
   scanMode: {

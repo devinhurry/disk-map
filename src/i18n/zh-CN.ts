@@ -6,7 +6,6 @@ export const zhCN: Messages = {
     logical: "文件大小",
     permanent: "永久删除",
     permanentWarning: "不经过废纸篓，删除后无法撤销。",
-    typeName: "输入完整目录名以确认：",
     empty: "点击刷新，查看磁盘占用",
   },
   scanMode: {

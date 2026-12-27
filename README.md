@@ -22,7 +22,7 @@
 
 - **Scan once, reopen the latest map.** Multi-threaded `getattrlistbulk` scanning saves the latest map. Opening the app restores it without scanning; Refresh uses macOS `FSEvents` to update changed directories.
 - **Built for deep trees.** Area-adaptive auto depth expands up to 6 levels where space allows, folds single-dominant directory chains (`dev / github.com / fancive`), and surfaces deep hotspots in the sidebar for one-click navigation.
-- **You control deletion.** Choose Trash or permanent deletion and type a directory’s name to confirm. Targets are checked again before deletion; the map subtracts cached contributions without rescanning the parent.
+- **You control deletion.** Review the target path in a confirmation dialog, then choose Trash or permanent deletion. Targets are checked again before deletion; the map subtracts cached contributions without rescanning the parent.
 - **Shared CLI engine.** Ships a standalone `disk-map` binary backed by the same incremental cache for scripts and coding agents.
 
 ## Benchmark

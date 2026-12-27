@@ -1,5 +1,5 @@
 import { MiddleEllipsis } from "./MiddleEllipsis";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { inspectTrashBatch } from "../api";
 import { useI18n } from "../i18n";
 import type { CollectorItem, TrashPreflight } from "../types";
@@ -21,15 +21,13 @@ export function CollectorTray({
   onConfirmBatchTrash,
 }: CollectorTrayProps) {
   const { locale, messages } = useI18n();
-  const confirmationPrefix = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [preflights, setPreflights] = useState<TrashPreflight[]>([]);
   const [preflightError, setPreflightError] = useState<string | null>(null);
-  const [confirmations,setConfirmations]=useState<Record<string,string>>({});
-  useEffect(()=>{if(reviewOpen)setConfirmations({});},[reviewOpen]);
   const [recheckSeq, setRecheckSeq] = useState(0);
+  const [reviewedPathsKey, setReviewedPathsKey] = useState<string | null>(null);
   const [forceWithHandles, setForceWithHandles] = useState(false);
 
   const totalBytes = useMemo(
@@ -37,7 +35,7 @@ export function CollectorTray({
     [items],
   );
 
-  const pathsKey = useMemo(() => items.map((i) => i.path).join("\n"), [items]);
+  const pathsKey = useMemo(() => JSON.stringify(items.map((i) => i.path)), [items]);
 
   useEffect(() => {
     if (items.length === 0) {
@@ -58,6 +56,7 @@ export function CollectorTray({
       .then((results) => {
         if (!cancelled) {
           setPreflights(results);
+          setReviewedPathsKey(pathsKey);
           setChecking(false);
         }
       })
@@ -94,10 +93,16 @@ export function CollectorTray({
   const totalHandles = preflights.reduce((sum, p) => sum + p.active_handles.length, 0);
   const hasActiveHandles = totalHandles > 0;
   const confirmDisabled =
-    busy || checking || Boolean(preflightError) || (hasActiveHandles && !forceWithHandles) || items.some(item=>item.kind==="directory" && confirmations[item.path]!==item.name);
+    busy || checking || reviewedPathsKey !== pathsKey || preflights.length === 0 ||
+    Boolean(preflightError) || (hasActiveHandles && !forceWithHandles);
 
   async function handleConfirm() {
-    const ok = await onConfirmBatchTrash(items,confirmations);
+    if (confirmDisabled) return;
+    // Send the directory names shown in this review for the native target check.
+    const reviewedNames = Object.fromEntries(
+      items.filter((item) => item.kind === "directory").map((item) => [item.path, item.name]),
+    );
+    const ok = await onConfirmBatchTrash(items, reviewedNames);
     if (ok) {
       setReviewOpen(false);
       setDrawerOpen(false);
@@ -176,7 +181,7 @@ export function CollectorTray({
             <button
               type="button"
               className="btn-danger-solid"
-              onClick={() => setReviewOpen(true)}
+              onClick={() => { setReviewedPathsKey(null); setReviewOpen(true); }}
               disabled={busy}
             >
               {messages.collector.reviewAndTrash}
@@ -207,7 +212,7 @@ export function CollectorTray({
               <button
                 type="button"
                 className="btn-recheck"
-                onClick={() => setRecheckSeq((s) => s + 1)}
+                onClick={() => { setReviewedPathsKey(null); setRecheckSeq((s) => s + 1); }}
                 disabled={busy || checking}
               >
                 {messages.collector.recheck}
@@ -230,7 +235,6 @@ export function CollectorTray({
                 <div className="batch-preflight-list">
                   {items.map((item) => {
                     const pf = preflightByPath.get(item.path);
-                    const confirmationId = `${confirmationPrefix}-${encodeURIComponent(item.path)}`;
                     const purpose = pf?.purpose ?? item.purpose;
                     const handles = pf?.active_handles ?? [];
                     const hasHardlinks = Boolean(pf && pf.hardlinked_files > 0);
@@ -251,24 +255,6 @@ export function CollectorTray({
                         <div className="batch-preflight-path" title={item.path}>
                           {item.path}
                         </div>
-                        {item.kind === "directory" && (
-                          <div className="delete-name-label">
-                            <label htmlFor={confirmationId}>{messages.port.typeName}</label>
-                            <code id={`${confirmationId}-name`}>{item.name}</code>
-                            <input
-                              id={confirmationId}
-                              aria-describedby={`${confirmationId}-name`}
-                              value={confirmations[item.path] ?? ""}
-                              disabled={busy}
-                              autoComplete="off"
-                              spellCheck={false}
-                              onChange={(event) => setConfirmations((previous) => ({
-                                ...previous,
-                                [item.path]: event.target.value,
-                              }))}
-                            />
-                          </div>
-                        )}
 
                         {(hasHardlinks || hasSparse) && pf && (
                           <div className="batch-preflight-caveat">
@@ -341,6 +327,7 @@ export function CollectorTray({
               <button
                 type="button"
                 className="btn-secondary"
+                autoFocus
                 onClick={() => setReviewOpen(false)}
                 disabled={busy}
               >
