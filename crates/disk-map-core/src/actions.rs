@@ -23,6 +23,9 @@ pub struct ActiveHandle {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrashPreflight {
+    /// Keep filesystem identifiers lossless across JavaScript IPC.
+    #[serde(default)]
+    pub identity: String,
     pub path: String,
     pub name: String,
     pub is_dir: bool,
@@ -113,13 +116,70 @@ pub(crate) fn is_protected_system_or_home_path(
     false
 }
 
-/// Validate that a trash target exists and is not a protected system root or sensitive home directory.
+/// Validate that a trash target exists and is not a symlink, returning its canonical path.
 pub(crate) fn validate_trash_target(path: &Path) -> Result<PathBuf, String> {
-    if std::fs::symlink_metadata(path).is_err() && !path.exists() {
-        return Err(format!("目标不存在: {}", path.display()));
+    // Remove trailing separators before lstat so "link/" cannot follow the link.
+    let target: PathBuf = path.components().collect();
+    let meta = std::fs::symlink_metadata(&target)
+        .map_err(|e| format!("无法访问目标路径 {}: {}", path.display(), e))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "安全保护：不处理符号链接，请重新扫描 ({})",
+            path.display()
+        ));
     }
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Fork behavior: path classification alone does not veto a user-confirmed
+    // deletion, so there is no protected-path check here. Upstream's symlink
+    // rejection above and canonicalize error propagation still apply.
+    let canonical = std::fs::canonicalize(&target)
+        .map_err(|e| format!("无法解析目标路径 {}: {}", path.display(), e))?;
     Ok(canonical)
+}
+
+/// Scanner paths start at a canonical root and never descend through symlinks.
+/// Reject a changed root or redirected ancestor, even if it now points inside the scan.
+fn validate_scanned_target(path: &Path, root: &Path) -> Result<PathBuf, String> {
+    let canonical = validate_trash_target(path)?;
+    if canonical != path || canonical == root || !canonical.starts_with(root) {
+        return Err(format!(
+            "安全保护：路径已改变、位于扫描范围外或是扫描根目录，请重新扫描 ({})",
+            path.display()
+        ));
+    }
+    Ok(canonical)
+}
+
+#[cfg(unix)]
+fn filesystem_identity(meta: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("{}:{}", meta.dev(), meta.ino())
+}
+
+#[cfg(not(unix))]
+fn filesystem_identity(_: &std::fs::Metadata) -> String {
+    String::new()
+}
+
+fn validate_reviewed_target(path: &Path, root: &Path, expected: &str) -> Result<PathBuf, String> {
+    let canonical = validate_scanned_target(path, root)?;
+    let current =
+        std::fs::symlink_metadata(&canonical).map_err(|e| format!("无法读取目标信息: {}", e))?;
+    if expected.is_empty()
+        || current.file_type().is_symlink()
+        || filesystem_identity(&current) != expected
+    {
+        return Err(format!("预检后目标已改变，请重新检查 ({})", path.display()));
+    }
+    Ok(canonical)
+}
+
+pub fn move_scanned_to_trash(path: &Path, root: &Path, identity: &str) -> Result<(), String> {
+    let canonical = validate_reviewed_target(path, root, identity)?;
+    trash::delete(&canonical).map_err(|e| format!("移到废纸篓失败: {}", e))
+}
+
+pub fn inspect_scanned_target(path: &Path, root: &Path) -> Result<TrashPreflight, String> {
+    inspect_validated_target(validate_scanned_target(path, root)?)
 }
 
 fn normalize_for_containment(path: &Path) -> PathBuf {
@@ -1147,7 +1207,10 @@ fn walk_preflight_dir_unix(
 /// counts files, allocated/logical bytes, hardlinks, sparse files, purpose classification,
 /// and active open file handles via `lsof`.
 pub fn inspect_trash_target(path: &Path) -> Result<TrashPreflight, String> {
-    let canonical = validate_trash_target(path)?;
+    inspect_validated_target(validate_trash_target(path)?)
+}
+
+fn inspect_validated_target(canonical: PathBuf) -> Result<TrashPreflight, String> {
     let root_meta =
         std::fs::symlink_metadata(&canonical).map_err(|e| format!("无法读取目标信息: {}", e))?;
 
@@ -1186,6 +1249,7 @@ pub fn inspect_trash_target(path: &Path) -> Result<TrashPreflight, String> {
             };
 
             return Ok(TrashPreflight {
+                identity: filesystem_identity(&root_meta),
                 path: canonical.display().to_string(),
                 name,
                 is_dir: false,
@@ -1218,6 +1282,7 @@ pub fn inspect_trash_target(path: &Path) -> Result<TrashPreflight, String> {
         };
 
         Ok(TrashPreflight {
+            identity: filesystem_identity(&root_meta),
             path: canonical.display().to_string(),
             name,
             is_dir: true,
@@ -1241,6 +1306,7 @@ pub fn inspect_trash_target(path: &Path) -> Result<TrashPreflight, String> {
             (0, 0, 0)
         };
         Ok(TrashPreflight {
+            identity: filesystem_identity(&root_meta),
             path: canonical.display().to_string(),
             name,
             is_dir,
@@ -1282,6 +1348,58 @@ mod tests {
     use std::fs::{self, File};
     use std::io::Write;
     use tempfile::TempDir;
+
+    #[cfg(unix)]
+    #[test]
+    fn scanned_targets_must_still_match_the_scanned_path() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("root");
+        let child = root.join("sub/file");
+        std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+        std::fs::write(&child, b"ok").unwrap();
+        let outside = base.join("root2");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("file"), b"outside").unwrap();
+
+        assert_eq!(validate_scanned_target(&child, &root).unwrap(), child);
+        for invalid in [
+            &root,
+            &outside,
+            &root.join("../root2"),
+            &root.join("missing"),
+        ] {
+            assert!(validate_scanned_target(invalid, &root).is_err());
+        }
+        for (name, destination) in [
+            ("inside", root.join("sub")),
+            ("outside", outside),
+            ("broken", base.join("gone")),
+        ] {
+            let link = root.join(name);
+            symlink(destination, &link).unwrap();
+            assert!(validate_trash_target(&link).is_err());
+            assert!(validate_trash_target(&link.join("")).is_err());
+            assert!(inspect_scanned_target(&link, &root).is_err());
+            assert!(validate_scanned_target(&link.join("file"), &root).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preflight_identity_rejects_replacement_at_the_same_path() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let target = root.join("document");
+        fs::write(&target, b"original").unwrap();
+        let review = inspect_scanned_target(&target, &root).unwrap();
+        assert!(validate_reviewed_target(&target, &root, &review.identity).is_ok());
+        fs::rename(&target, root.join("previous")).unwrap();
+        fs::write(&target, b"replacement").unwrap();
+        assert!(validate_reviewed_target(&target, &root, &review.identity).is_err());
+        assert!(validate_reviewed_target(&target, &root, "").is_err());
+    }
 
     fn write_bytes(path: &Path, size: usize) {
         let mut f = File::create(path).unwrap();

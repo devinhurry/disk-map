@@ -11,6 +11,7 @@ interface TopHeaderProps {
   volumes: MountedVolume[];
   recentRoots: string[];
   scanning: boolean;
+  failed?: boolean;
   stopping: boolean;
   cancelled: boolean;
   progress: ScanProgress | null;
@@ -55,6 +56,7 @@ export function TopHeader({
   volumes,
   recentRoots,
   scanning,
+  failed = false,
   stopping,
   cancelled,
   progress,
@@ -350,7 +352,7 @@ export function TopHeader({
               type="button"
               className="btn-refresh"
               onClick={onRefreshIncremental}
-              title={messages.header.refreshTooltip}
+              title={failed ? messages.loading.retry : messages.header.refreshTooltip}
             >
               <svg
                 width="15"
@@ -540,7 +542,7 @@ export function TopHeader({
             )}
           </div>
         </div>
-        <div className="refresh-status">{statusText}</div>
+        <div className="refresh-status">{failed ? messages.loading.failedTitle : statusText}</div>
       </div>
     </header>
   );

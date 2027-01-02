@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { inspectTrashTarget } from "../api";
-import { useI18n } from "../i18n";
+import { useId, useMemo, useState } from "react";
 import type { TrashPreflight } from "../types";
+import { TrashDialog } from "./TrashDialog";
+import { useTrashReview } from "./useTrashReview";
+import { useI18n } from "../i18n";
 import { formatBytes, formatCount } from "../utils/format";
 
 interface TrashConfirmModalProps {
@@ -10,7 +11,7 @@ interface TrashConfirmModalProps {
   allocatedBytes: number;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: (token: string, name: string, permanent: boolean) => void;
+  onConfirm: (review: TrashPreflight, confirmation: string, permanent: boolean) => void;
 }
 
 export function TrashConfirmModal({
@@ -25,64 +26,29 @@ export function TrashConfirmModal({
   const confirmationId = useId();
   const [typed, setTyped] = useState("");
   const [permanent, setPermanent] = useState(false);
-  const [checking, setChecking] = useState(true);
-  const [preflight, setPreflight] = useState<TrashPreflight | null>(null);
-  const [preflightError, setPreflightError] = useState<string | null>(null);
-
-  const inspection = useRef<{ path: string; promise: Promise<TrashPreflight> } | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setChecking(true);
-    setPreflight(null);
-    setPreflightError(null);
-
-    // StrictMode replays effects; share the in-flight read instead of starting it twice.
-    if (inspection.current?.path !== path) {
-      inspection.current = { path, promise: inspectTrashTarget(path) };
-    }
-    inspection.current.promise
-      .then((result) => {
-        if (!cancelled) {
-          setPreflight(result);
-          setChecking(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          const text =
-            typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
-          setPreflightError(text);
-          setChecking(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [path]);
-
+  const paths = useMemo(() => [path], [path]);
+  // No force-with-handles acknowledgement here: the fork blocks single-item
+  // deletion while handles are active, so the hook's confirmDisabled (which
+  // requires an acknowledgement we never grant) keeps that behavior.
+  const {
+    preflights,
+    checking,
+    preflightError,
+    recheck,
+    hasActiveHandles,
+    confirmDisabled: reviewConfirmDisabled,
+  } = useTrashReview(paths, busy);
+  const preflight = preflights[0];
   const activeHandles = preflight?.active_handles ?? [];
-  const hasActiveHandles = activeHandles.length > 0;
   const visibleHandles = activeHandles.slice(0, 5);
   const extraHandleCount = Math.max(0, activeHandles.length - visibleHandles.length);
   const hasHardlinks = Boolean(preflight && preflight.hardlinked_files > 0);
   const hasSparse = Boolean(preflight && preflight.sparse_files > 0);
   const confirmDisabled =
-    busy ||
-    checking ||
-    hasActiveHandles ||
-    Boolean(preflightError) ||
-    !preflight?.token ||
-    (preflight.is_dir && typed !== preflight.name);
+    reviewConfirmDisabled || Boolean(preflight?.is_dir && typed !== preflight.name);
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="trash-modal-title"
-    >
+    <TrashDialog titleId="trash-modal-title" busy={busy} onCancel={onCancel}>
       <div className="modal-sheet">
         <h3 id="trash-modal-title">
           {permanent ? messages.port.permanent : messages.trashModal.title}
@@ -107,6 +73,9 @@ export function TrashConfirmModal({
                 {messages.trashModal.preflightFailed}
               </div>
               <div className="modal-preflight-warning-detail">{preflightError}</div>
+              <button type="button" className="btn-recheck" onClick={recheck} disabled={busy}>
+                {messages.trashModal.recheck}
+              </button>
             </div>
           ) : preflight ? (
             <>
@@ -139,8 +108,18 @@ export function TrashConfirmModal({
 
               {hasActiveHandles && (
                 <div className="modal-preflight-warning" role="alert">
-                  <div className="modal-preflight-warning-title">
-                    {messages.trashModal.activeHandlesTitle}
+                  <div className="modal-preflight-warning-header">
+                    <div className="modal-preflight-warning-title">
+                      {messages.trashModal.activeHandlesTitle}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-recheck"
+                      onClick={recheck}
+                      disabled={busy || checking}
+                    >
+                      {messages.trashModal.recheck}
+                    </button>
                   </div>
                   <ul className="modal-handle-list">
                     {visibleHandles.map((handle) => (
@@ -184,8 +163,8 @@ export function TrashConfirmModal({
               spellCheck={false}
               onChange={(e) => setTyped(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !confirmDisabled)
-                  onConfirm(preflight.token!, typed, permanent);
+                if (preflight && e.key === "Enter" && !confirmDisabled)
+                  onConfirm(preflight, typed, permanent);
               }}
             />
           </div>
@@ -207,7 +186,7 @@ export function TrashConfirmModal({
             type="button"
             className="btn-danger-solid"
             onClick={() => {
-              if (preflight && !confirmDisabled) onConfirm(preflight.token!, typed, permanent);
+              if (preflight && !confirmDisabled) onConfirm(preflight, typed, permanent);
             }}
             disabled={confirmDisabled}
           >
@@ -219,6 +198,6 @@ export function TrashConfirmModal({
           </button>
         </div>
       </div>
-    </div>
+    </TrashDialog>
   );
 }

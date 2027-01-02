@@ -183,15 +183,28 @@ export async function inspectTrashTarget(path: string): Promise<TrashPreflight> 
 }
 
 export async function trashPath(
-  token:string,confirmation:string,permanent:boolean,
+  review: TrashPreflight,
+  confirmation: string,
+  permanent: boolean,
   currentNodeId: number,
   maxDepth: number,
 ): Promise<ViewPayload> {
   if (!isTauriRuntime()) {
     const demo = await loadDemoModule();
-    return demo.demoTrashPath(token, currentNodeId, maxDepth);
+    return demo.demoTrashPath(review.path, currentNodeId, maxDepth);
   }
-  return invoke<ViewPayload>("trash_path", { token,confirmation,permanent,currentNodeId,maxDepth });
+  if (!review.token) {
+    throw new Error("确认已过期，请重新选择项目");
+  }
+  return invoke<ViewPayload>("trash_path", {
+    path: review.path,
+    identity: review.identity,
+    token: review.token,
+    confirmation,
+    permanent,
+    currentNodeId,
+    maxDepth,
+  });
 }
 
 export async function listVolumes(): Promise<MountedVolume[]> {
@@ -243,16 +256,24 @@ export async function inspectTrashBatch(paths: string[]): Promise<TrashPreflight
 }
 
 export async function trashPathsBatch(
-  paths: string[],
-  confirmations:Record<string,string>,
+  reviewed: TrashPreflight[],
+  confirmations: Record<string, string>,
   currentNodeId: number,
   maxDepth: number,
 ): Promise<BatchTrashResult> {
+  const paths = reviewed.map((item) => item.path);
+  const identities = Object.fromEntries(reviewed.map((item) => [item.path, item.identity]));
   if (!isTauriRuntime()) {
     const demo = await loadDemoModule();
     return demo.demoTrashPathsBatch(paths, currentNodeId, maxDepth);
   }
-  return invoke<BatchTrashResult>("trash_paths_batch", { paths, confirmations, currentNodeId, maxDepth });
+  return invoke<BatchTrashResult>("trash_paths_batch", {
+    paths,
+    confirmations,
+    identities,
+    currentNodeId,
+    maxDepth,
+  });
 }
 
 export async function openInTerminal(path: string): Promise<void> {

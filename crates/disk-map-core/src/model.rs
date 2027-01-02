@@ -1566,25 +1566,34 @@ impl ScanSnapshot {
     }
 
     pub fn search_nodes(&self, query: &str, limit: usize) -> Vec<SearchResult> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
+        self.search_nodes_by_size(query, limit, None, None)
+    }
+
+    /// Intersect inclusive CLI bounds with any comparisons in the query.
+    pub fn search_nodes_by_size(
+        &self,
+        query: &str,
+        limit: usize,
+        min_bytes: Option<u64>,
+        max_bytes: Option<u64>,
+    ) -> Vec<SearchResult> {
+        if limit == 0 {
             return Vec::new();
         }
-        let tokens: Vec<String> = trimmed
-            .split_whitespace()
-            .map(|t| t.to_lowercase())
-            .collect();
-        if tokens.is_empty() {
+        let Some(filter) =
+            crate::search::SearchQuery::parse_with_bounds(query, min_bytes, max_bytes)
+        else {
             return Vec::new();
-        }
+        };
+        let tokens = &filter.tokens;
         let Some(root_node) = self.nodes.first() else {
             return Vec::new();
         };
-        if !root_node.alive {
+        if !root_node.alive || root_node.total_allocated_bytes < filter.min_bytes {
             return Vec::new();
         }
 
-        let max_results = limit.clamp(1, 200);
+        let max_results = limit.min(200);
 
         struct WorstFirstSearchResult(SearchResult);
 
@@ -1666,7 +1675,9 @@ impl ScanSnapshot {
                           path_buf: &mut String,
                           lower_buf: &mut String,
                           heap: &mut BinaryHeap<WorstFirstSearchResult>| {
-            if would_enter_heap(heap, max_results, node.total_allocated_bytes, path_buf)
+            if filter.directories
+                && filter.matches_size(node.total_allocated_bytes)
+                && would_enter_heap(heap, max_results, node.total_allocated_bytes, path_buf)
                 && tokens.iter().all(|tok| lower_buf.contains(tok.as_str()))
             {
                 push_bounded(
@@ -1685,11 +1696,17 @@ impl ScanSnapshot {
                 );
             }
 
+            if !filter.files {
+                return;
+            }
             let base_path_len = path_buf.len();
             let base_lower_len = lower_buf.len();
             let is_root_slash = path_buf == "/";
 
             for f in &node.top_files {
+                if !filter.matches_size(f.allocated_bytes) {
+                    continue;
+                }
                 if heap.len() == max_results {
                     if let Some(worst) = heap.peek() {
                         if f.allocated_bytes < worst.0.allocated_bytes {
@@ -1702,7 +1719,9 @@ impl ScanSnapshot {
                     lower_buf.push('/');
                 }
                 path_buf.push_str(&f.name);
-                push_lowercase(lower_buf, &f.name);
+                if !tokens.is_empty() {
+                    push_lowercase(lower_buf, &f.name);
+                }
 
                 if would_enter_heap(heap, max_results, f.allocated_bytes, path_buf)
                     && tokens.iter().all(|tok| lower_buf.contains(tok.as_str()))
@@ -1773,6 +1792,12 @@ impl ScanSnapshot {
             if !child.alive {
                 continue;
             }
+            // A lower bound can prune sorted siblings. An upper bound cannot:
+            // an oversized directory may still contain smaller matches.
+            if child.total_allocated_bytes < filter.min_bytes {
+                frame.next_child = node.children.len();
+                continue;
+            }
             if heap.len() == max_results {
                 if let Some(worst) = heap.peek() {
                     if child.total_allocated_bytes < worst.0.allocated_bytes {
@@ -1790,7 +1815,9 @@ impl ScanSnapshot {
                 lower_buf.push('/');
             }
             path_buf.push_str(&child.name);
-            push_lowercase(&mut lower_buf, &child.name);
+            if !tokens.is_empty() {
+                push_lowercase(&mut lower_buf, &child.name);
+            }
 
             visit_node(cid, child, &mut path_buf, &mut lower_buf, &mut heap);
 

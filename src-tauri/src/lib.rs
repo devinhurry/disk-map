@@ -1,3 +1,4 @@
+use disk_map_core::actions::inspect_scanned_target;
 use disk_map_core::{
     apply_path_removed, build_live_view_payload, canonical_data_path, collect_cleanup_insights,
     compute_snapshot_diff, default_cache_dir, expand_node_subtree, list_mounted_volumes,
@@ -89,12 +90,48 @@ fn normalize_existing_target(path: &Path) -> Result<PathBuf, String> {
     Ok(normalize_scope_path(&resolved))
 }
 
+fn scan_root(snapshot: &RwLock<Option<ScanSnapshot>>) -> Result<PathBuf, String> {
+    lock_read(snapshot)
+        .as_ref()
+        .map(|snap| PathBuf::from(&snap.root_path))
+        .ok_or_else(|| "当前没有已加载的扫描结果".to_string())
+}
+
 fn is_strictly_within_root(target: &Path, root: &Path) -> Result<bool, String> {
     let norm_target = normalize_existing_target(target)?;
     let norm_root = std::fs::canonicalize(root)
         .map(|p| normalize_scope_path(&p))
         .unwrap_or_else(|_| normalize_scope_path(root));
     Ok(norm_target != norm_root && norm_target.starts_with(&norm_root))
+}
+
+/// Filesystem identity in the same "dev:ino" form core's TrashPreflight uses,
+/// so a reviewed target can be re-bound to the same filesystem object.
+#[cfg(unix)]
+fn filesystem_identity(path: &Path) -> Result<String, String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("无法读取目标信息: {}", e))?;
+    Ok(format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn filesystem_identity(_path: &Path) -> Result<String, String> {
+    Ok(String::new())
+}
+
+/// Upstream trash-review guard: the object at `path` must still be the exact
+/// filesystem object that was reviewed (not a replacement, not a symlink).
+fn validate_reviewed_identity(path: &Path, expected: &str) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("无法读取目标信息: {}", e))?;
+    if expected.is_empty()
+        || meta.file_type().is_symlink()
+        || filesystem_identity(path)? != expected
+    {
+        return Err(format!("预检后目标已改变，请重新检查 ({})", path.display()));
+    }
+    Ok(())
 }
 
 fn validate_export_html_path(output_path: &str) -> Result<PathBuf, String> {
@@ -869,6 +906,8 @@ fn reveal_path(path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn trash_path(
+    path: String,
+    identity: String,
     token: String,
     confirmation: String,
     permanent: bool,
@@ -883,6 +922,10 @@ async fn trash_path(
         .unwrap()
         .remove(&token)
         .ok_or("确认已过期，请重新选择项目")?;
+    if preview.path != Path::new(&path) {
+        return Err("预检后目标已改变，请重新检查".to_string());
+    }
+    validate_reviewed_identity(&preview.path, &identity)?;
     let saved = state.snapshot.clone();
     let cache = state.cache_dir.clone();
     let ledger = state.ledger_cache.clone();
@@ -969,6 +1012,7 @@ fn prepare_trash_target(
     let snapshot = lock_read(saved).clone().ok_or("尚未加载扫描结果")?;
     let preview = disk_map_core::deletion::prepare(&snapshot, path)?;
     let details = TrashPreflight {
+        identity: filesystem_identity(&preview.path)?,
         path: preview.path.display().to_string(),
         name: preview.name.clone(),
         is_dir: preview.directory,
@@ -1223,8 +1267,13 @@ async fn get_snapshot_diff(
 }
 
 #[tauri::command]
-async fn inspect_trash_batch(paths: Vec<String>) -> Result<Vec<TrashPreflight>, String> {
+async fn inspect_trash_batch(
+    paths: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<TrashPreflight>, String> {
+    let snapshot = Arc::clone(&state.snapshot);
     tauri::async_runtime::spawn_blocking(move || {
+        let root = scan_root(&snapshot)?;
         let deduped = dedup_nested_paths(&paths);
         if deduped.is_empty() {
             return Ok(Vec::new());
@@ -1241,7 +1290,7 @@ async fn inspect_trash_batch(paths: Vec<String>) -> Result<Vec<TrashPreflight>, 
                     if idx >= deduped.len() {
                         break;
                     }
-                    let res = disk_map_core::inspect_trash_target(Path::new(&deduped[idx]));
+                    let res = inspect_scanned_target(Path::new(&deduped[idx]), &root);
                     let mut guard = lock_mutex(&slots);
                     guard[idx] = Some(res);
                 });
@@ -1263,6 +1312,7 @@ async fn inspect_trash_batch(paths: Vec<String>) -> Result<Vec<TrashPreflight>, 
 async fn trash_paths_batch(
     paths: Vec<String>,
     confirmations: std::collections::HashMap<String, String>,
+    identities: std::collections::HashMap<String, String>,
     current_node_id: u32,
     max_depth: usize,
     state: State<'_, AppState>,
@@ -1329,18 +1379,22 @@ async fn trash_paths_batch(
                 }
             }
 
-            let outcome =
-                disk_map_core::deletion::prepare(&delete_snapshot, &target).and_then(|preview| {
-                    disk_map_core::deletion::execute(
-                        &delete_snapshot,
-                        &preview,
-                        confirmations
-                            .get(&raw_path)
-                            .map(String::as_str)
-                            .unwrap_or(""),
-                        false,
-                    )
-                });
+            let outcome = validate_reviewed_identity(
+                &target,
+                identities.get(&raw_path).map(String::as_str).unwrap_or(""),
+            )
+            .and_then(|()| disk_map_core::deletion::prepare(&delete_snapshot, &target))
+            .and_then(|preview| {
+                disk_map_core::deletion::execute(
+                    &delete_snapshot,
+                    &preview,
+                    confirmations
+                        .get(&raw_path)
+                        .map(String::as_str)
+                        .unwrap_or(""),
+                    false,
+                )
+            });
             match outcome {
                 Ok(()) => {
                     trashed_bytes = trashed_bytes.saturating_add(estimated_bytes);

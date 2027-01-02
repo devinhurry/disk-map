@@ -4,7 +4,6 @@ import {
   cancelScan,
   expandDirectory,
   exportOfflineHtml,
-  getAccessErrors,
   getDefaultRoot,
   getNodeCulprits,
   getView,
@@ -20,7 +19,6 @@ import {
   refreshFull,
   refreshIncremental,
   revealPath,
-  searchNodes,
   subscribeDragDrop,
   subscribeMenuActions,
   subscribeScanEvents,
@@ -34,6 +32,7 @@ import { ContextMenu, type ContextMenuTarget } from "./components/ContextMenu";
 import { DetailSidebar } from "./components/DetailSidebar";
 import { DiskDetailsView } from "./components/DiskDetailsView";
 import { GrowthDiffView } from "./components/GrowthDiffView";
+import { PathSearch } from "./components/PathSearch";
 import { TopHeader } from "./components/TopHeader";
 import { TrashConfirmModal } from "./components/TrashConfirmModal";
 import { TreemapCanvas } from "./components/TreemapCanvas";
@@ -41,7 +40,6 @@ import { VolumeSummary } from "./components/VolumeSummary";
 import { localizeNodeName, useI18n } from "./i18n";
 import { useTheme } from "./theme";
 import type {
-  AccessError,
   CollectorItem,
   DeepCulprit,
   DiffEntry,
@@ -52,12 +50,24 @@ import type {
   ScanProgress,
   SearchResult,
   SnapshotDiff,
+  TrashPreflight,
   TreemapColorMode,
   TreemapNodeView,
   ViewPayload,
 } from "./types";
+import { useAccessErrors } from "./utils/accessErrors";
 import { formatBytes, formatCount } from "./utils/format";
 import { classifyPathPurpose } from "./utils/purpose";
+import {
+  acceptsScanEvent,
+  findNodeByKey,
+  navigationChangedSnapshot,
+  rootRecovery,
+  scanRoot,
+  type ScanEventSource,
+  type ScanFailure,
+} from "./utils/scanRoot";
+import "./scan-failure.css";
 
 type ActiveTab = "map" | "details" | "insights" | "growth" | "errors";
 
@@ -135,15 +145,6 @@ interface ContextMenuState {
   y: number;
 }
 
-function findNodeByKey(node: TreemapNodeView, key: string): TreemapNodeView | null {
-  if (node.key === key) return node;
-  for (const child of node.children) {
-    const found = findNodeByKey(child, key);
-    if (found) return found;
-  }
-  return null;
-}
-
 function normalizePathNoTrailing(p: string): string {
   return p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p;
 }
@@ -153,37 +154,6 @@ function isPathDescendantOf(childPath: string, parentPath: string): boolean {
   const p = normalizePathNoTrailing(parentPath);
   if (p === "/") return c !== "/";
   return c.startsWith(`${p}/`);
-}
-
-function parseSearchQuery(raw: string): { backendQuery: string; minBytes: number | null } {
-  const tokens = raw.trim().split(/\s+/).filter(Boolean);
-  let minBytes: number | null = null;
-  const remaining: string[] = [];
-  const sizeRe = /^>=?(\d+(?:\.\d+)?)([kmgt]?b?)$/i;
-
-  for (const token of tokens) {
-    const match = token.match(sizeRe);
-    if (match) {
-      const num = Number.parseFloat(match[1]);
-      const unit = match[2].toLowerCase();
-      if (Number.isFinite(num) && num >= 0) {
-        let mult = 1;
-        if (unit === "k" || unit === "kb") mult = 1_000;
-        else if (unit === "m" || unit === "mb") mult = 1_000_000;
-        else if (unit === "g" || unit === "gb") mult = 1_000_000_000;
-        else if (unit === "t" || unit === "tb") mult = 1_000_000_000_000;
-        const threshold = Math.round(num * mult);
-        minBytes = minBytes === null ? threshold : Math.max(minBytes, threshold);
-        continue;
-      }
-    }
-    remaining.push(token);
-  }
-
-  return {
-    backendQuery: remaining.join(" "),
-    minBytes,
-  };
 }
 
 export function App() {
@@ -210,16 +180,15 @@ export function App() {
 
   // Search state + keyboard selection
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  const [searchOpen, setSearchOpen] = useState<boolean>(false);
-  const [searchLoading, setSearchLoading] = useState<boolean>(false);
-  const [activeSearchIndex, setActiveSearchIndex] = useState<number>(0);
-  const searchSeqRef = useRef<number>(0);
-  const scanSeqRef = useRef<number>(0);
-  const searchWrapRef = useRef<HTMLDivElement>(null);
+  // Advance at both ends so reads begun before or during a scan cannot replace its result.
+  const scanSeqRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const [errors, setErrors] = useState<AccessError[]>([]);
+  const [scanFailure, setScanFailure] = useState<ScanFailure | null>(null);
+  const [settledRoot, setSettledRoot] = useState<string | null>(null);
+  const scanEventSource = useRef<ScanEventSource>(null);
+  // No auto-scan on launch: the fork restores the latest saved view (or stays
+  // empty), so scanning starts false and loadRoot flips it when a scan runs.
   const [scanning, setScanning] = useState<boolean>(false);
   const [stopping, setStopping] = useState<boolean>(false);
   const [refreshingDir, setRefreshingDir] = useState<boolean>(false);
@@ -251,6 +220,15 @@ export function App() {
   const [collectorItems, setCollectorItems] = useState<CollectorItem[]>([]);
   const [dragHover, setDragHover] = useState<boolean>(false);
   const [scanVersion, setScanVersion] = useState<number>(0);
+
+  // Cached/live previews can precede the backend's snapshot change, even on a failed open.
+  const { previewOnly, retryFailure, notice } = rootRecovery(view, settledRoot, scanFailure);
+  const access = useAccessErrors(
+    previewOnly ? null : view,
+    scanVersion,
+    activeTab === "errors",
+    scanning || refreshingDir || expandingDir || trashing || batchTrashing,
+  );
 
   // Phase 4B state: mounted volumes & recent roots
   const [volumes, setVolumes] = useState<MountedVolume[]>([]);
@@ -349,59 +327,59 @@ export function App() {
   }, []);
 
   const loadRoot = useCallback(
-    async (path: string, depth: number, forceFull: boolean) => {
+    async (path: string | null, depth: number, forceFull: boolean) => {
       const seq = ++scanSeqRef.current;
+      scanEventSource.current = null;
+      setScanFailure(null);
       setScanning(true);
       setStopping(false);
       setProgress(null);
-      setSearchQuery("");
-      setSearchResults([]);
-      setSearchOpen(false);
-      setContextMenu(null);
-      setCollectorItems([]);
-      setGrowthByNodeId(new Map());
-      setColorMode((prev) => (prev === "growth" ? "branch" : prev));
-      try {
-        const next = await openRoot(
-          path,
-          depth,
-          forceFull,
-          includeCloudRef.current,
-          summarizeSmallRef.current,
-          cloneModeRef.current,
-        );
-        if (scanSeqRef.current !== seq) return;
-        setView(next);
-        setSelectedNode(pickDefaultSelection(next));
-        setHistoryStack([next.current_node_id]);
-        setHistoryIndex(0);
-        setScanVersion((v) => v + 1);
-        recordRecentRoot(next.root_path);
-        if (next.error_count > 0) {
-          getAccessErrors()
-            .then((items) => {
-              if (scanSeqRef.current === seq) {
-                setErrors(items);
-              }
-            })
-            .catch(() => {});
-        } else {
-          setErrors([]);
-        }
-      } catch (err) {
-        if (scanSeqRef.current === seq) {
-          showError(err);
-        }
-      } finally {
-        if (scanSeqRef.current === seq) {
-          setScanning(false);
-          setStopping(false);
-          setProgress(null);
-        }
+      const result = await scanRoot(
+        path,
+        getDefaultRoot,
+        (target) => {
+          scanEventSource.current = "root";
+          setSearchQuery("");
+          setContextMenu(null);
+          setCollectorItems([]);
+          setGrowthByNodeId(new Map());
+          setColorMode((prev) => (prev === "growth" ? "branch" : prev));
+          return openRoot(
+            target,
+            depth,
+            forceFull,
+            includeCloudRef.current,
+            summarizeSmallRef.current,
+            cloneModeRef.current,
+          );
+        },
+        () => scanSeqRef.current === seq,
+      );
+      if (!result || scanSeqRef.current !== seq) return;
+      ++scanSeqRef.current;
+      scanEventSource.current = null;
+      setScanning(false);
+      setStopping(false);
+      setProgress(null);
+      if ("failure" in result) {
+        setScanFailure(result.failure);
+        return;
       }
+      const next = result.view;
+      setView(next);
+      setSettledRoot(next.root_path);
+      setSelectedNode(pickDefaultSelection(next));
+      setHistoryStack([next.current_node_id]);
+      setHistoryIndex(0);
+      setScanVersion((v) => v + 1);
+      recordRecentRoot(next.root_path);
     },
-    [pickDefaultSelection, recordRecentRoot, showError],
+    [pickDefaultSelection, recordRecentRoot],
   );
+
+  useEffect(() => {
+    if (notice) showError(notice.message);
+  }, [notice, showError]);
 
   useEffect(() => {
     let disposed = false;
@@ -411,12 +389,14 @@ export function App() {
       try {
         const unlisten = await subscribeScanEvents({
           onCachedView: (cached) => {
-            if (disposed) return;
+            if (disposed || !acceptsScanEvent(scanEventSource.current, "preview")) return;
+            setSettledRoot(null);
             setView(cached);
-            setSelectedNode((prev) => prev ?? pickDefaultSelection(cached));
+            setSelectedNode(pickDefaultSelection(cached));
           },
           onLiveView: (live) => {
-            if (disposed) return;
+            if (disposed || !acceptsScanEvent(scanEventSource.current, "preview")) return;
+            setSettledRoot(null);
             setView((prev) =>
               !prev || prev.current_node_id === 0 || prev.root_path !== live.root_path
                 ? live
@@ -429,7 +409,7 @@ export function App() {
             );
           },
           onProgress: (p) => {
-            if (disposed) return;
+            if (disposed || !acceptsScanEvent(scanEventSource.current, "progress")) return;
             setProgress(p);
           },
         });
@@ -446,18 +426,32 @@ export function App() {
 
       if (disposed) return;
       refreshVolumes();
-      try {
-        const saved=await initialView(0, cloneModeRef.current);
-        if(!disposed && saved){setView(saved);setSelectedNode(pickDefaultSelection(saved));setIncludeCloud(saved.include_cloud??false);setSummarizeSmall(saved.summarize_small??true);}
-      } catch (err) {
-        if (!disposed) {
-          showError(err);
+      // Restore the latest saved view instead of auto-scanning; a null result
+      // is the fork's empty state, while a failure gets upstream's retry screen.
+      if (scanSeqRef.current === 0) {
+        try {
+          const saved = await initialView(0, cloneModeRef.current);
+          if (!disposed && saved) {
+            setView(saved);
+            setSettledRoot(saved.root_path);
+            setSelectedNode(pickDefaultSelection(saved));
+            setIncludeCloud(saved.include_cloud ?? false);
+            setSummarizeSmall(saved.summarize_small ?? true);
+          }
+        } catch (err) {
+          if (!disposed) {
+            setScanFailure({
+              path: null,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
       }
     })();
 
     return () => {
       disposed = true;
+      if (scanSeqRef.current !== 0) ++scanSeqRef.current;
       cleanup?.();
     };
   }, [loadRoot, pickDefaultSelection, refreshVolumes, showError]);
@@ -473,7 +467,7 @@ export function App() {
         if (!disposed) setDragHover(active);
       },
       onDrop: (paths) => {
-        if (disposed || paths.length === 0) return;
+        if (disposed || paths.length === 0 || document.querySelector('[role="dialog"]')) return;
         loadRoot(paths[0], maxDepthRef.current, false);
       },
     })
@@ -500,79 +494,25 @@ export function App() {
     return () => document.removeEventListener("mousedown", onMouseDown);
   }, [crumbMenuOpen]);
 
-  // Search with size filter token parsing (>500M, >1G, etc.)
-  useEffect(() => {
-    const trimmed = searchQuery.trim();
-    if (!trimmed) {
-      searchSeqRef.current += 1;
-      setSearchResults([]);
-      setSearchLoading(false);
-      setSearchOpen(false);
-      setActiveSearchIndex(0);
-      return;
+  function applyNavigationView(next: ViewPayload, aggregated?: boolean) {
+    if (view && navigationChangedSnapshot(view, next, aggregated)) {
+      setScanVersion((v) => v + 1);
     }
-
-    const { backendQuery, minBytes } = parseSearchQuery(trimmed);
-    const effectiveQuery = backendQuery || (minBytes !== null ? "/" : "");
-    if (!effectiveQuery) {
-      searchSeqRef.current += 1;
-      setSearchResults([]);
-      setSearchLoading(false);
-      setSearchOpen(false);
-      return;
-    }
-
-    const seq = ++searchSeqRef.current;
-    setSearchLoading(true);
-    setSearchOpen(true);
-
-    const timer = window.setTimeout(() => {
-      searchNodes(effectiveQuery, minBytes !== null ? 80 : 30)
-        .then((items) => {
-          if (searchSeqRef.current === seq) {
-            const filtered =
-              minBytes !== null
-                ? items.filter((item) => item.allocated_bytes >= minBytes).slice(0, 30)
-                : items;
-            setSearchResults(filtered);
-            setActiveSearchIndex(0);
-            setSearchLoading(false);
-          }
-        })
-        .catch(() => {
-          if (searchSeqRef.current === seq) {
-            setSearchResults([]);
-            setActiveSearchIndex(0);
-            setSearchLoading(false);
-          }
-        });
-    }, 160);
-
-    return () => window.clearTimeout(timer);
-  }, [searchQuery]);
-
-  useEffect(() => {
-    if (!searchOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
-        setSearchOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    return () => document.removeEventListener("mousedown", onMouseDown);
-  }, [searchOpen]);
+    setView(next);
+  }
 
   async function navigateToNodeInternal(
     nodeId: number,
-    options?: { depthOverride?: number; recordHistory?: boolean; selectKey?: string | null },
+    options?: { aggregated?: boolean; recordHistory?: boolean; selectKey?: string | null },
   ) {
-    const depth = options?.depthOverride ?? maxDepth;
     const recordHistory = options?.recordHistory ?? true;
     setCrumbMenuOpen(false);
     setContextMenu(null);
+    const seq = scanSeqRef.current;
     try {
-      const next = await getView(nodeId, depth);
-      setView(next);
+      const next = await getView(nodeId, maxDepth);
+      if (seq !== scanSeqRef.current || next.root_path !== view?.root_path) return;
+      applyNavigationView(next, options?.aggregated);
       if (options?.selectKey) {
         const found = findNodeByKey(next.tree, options.selectKey);
         setSelectedNode(found ?? pickDefaultSelection(next));
@@ -590,12 +530,12 @@ export function App() {
         }
       }
     } catch (err) {
-      showError(err);
+      if (seq === scanSeqRef.current) showError(err);
     }
   }
 
-  async function handleNavigateNode(nodeId: number, depthOverride?: number) {
-    await navigateToNodeInternal(nodeId, { depthOverride, recordHistory: true });
+  async function handleNavigateNode(nodeId: number, aggregated?: boolean) {
+    await navigateToNodeInternal(nodeId, { aggregated, recordHistory: true });
   }
 
   async function handleGoBack() {
@@ -647,7 +587,7 @@ export function App() {
 
   async function handleLocateDiskRow(row: DiskRowItem) {
     if (row.kind === "directory" && row.node_id !== null) {
-      await handleNavigateNode(row.node_id);
+      await handleNavigateNode(row.node_id, row.aggregated);
       return;
     }
     if (!view) return;
@@ -678,27 +618,30 @@ export function App() {
   async function handleDepthChange(nextDepth: number) {
     setMaxDepth(nextDepth);
     if (!view) return;
+    const seq = scanSeqRef.current;
     try {
       const next = await getView(view.current_node_id, nextDepth);
-      setView(next);
+      if (seq !== scanSeqRef.current || next.root_path !== view.root_path) return;
+      applyNavigationView(next);
       setSelectedNode((prev) =>
         prev ? (findNodeByKey(next.tree, prev.key) ?? prev) : pickDefaultSelection(next),
       );
     } catch (err) {
-      showError(err);
+      if (seq === scanSeqRef.current) showError(err);
     }
   }
 
   async function handleSelectSearchResult(item: SearchResult) {
-    setSearchOpen(false);
     setCrumbMenuOpen(false);
     if (item.kind === "directory" && item.node_id !== null) {
-      await handleNavigateNode(item.node_id);
+      await handleNavigateNode(item.node_id, item.aggregated);
       return;
     }
+    const seq = scanSeqRef.current;
     try {
       const next = await getView(item.parent_node_id, maxDepth);
-      setView(next);
+      if (seq !== scanSeqRef.current || next.root_path !== view?.root_path) return;
+      applyNavigationView(next);
       const { stack, index } = historyRef.current;
       if (stack[index] !== next.current_node_id) {
         const nextStack = [...stack.slice(0, index + 1), next.current_node_id].slice(-64);
@@ -726,99 +669,57 @@ export function App() {
       }
       setActiveTab("map");
     } catch (err) {
-      showError(err);
+      if (seq === scanSeqRef.current) showError(err);
     }
   }
 
   async function handleCancelScan() {
     if (!scanning || stopping) return;
+    const seq = scanSeqRef.current;
     setStopping(true);
     try {
-      await cancelScan();
+      if (!(await cancelScan()) && seq === scanSeqRef.current) setStopping(false);
     } catch (err) {
+      if (seq !== scanSeqRef.current) return;
       setStopping(false);
       showError(err);
     }
   }
 
-  async function handleRefreshIncremental(overrides?: {
-    includeCloud?: boolean;
-    summarizeSmall?: boolean;
-  }) {
+  async function handleRefresh(
+    full: boolean,
+    overrides?: { includeCloud?: boolean; summarizeSmall?: boolean },
+  ) {
     if (scanning) return;
-    if(!view){await loadRoot(await getDefaultRoot(),maxDepth,false);return;}
-    const seq = ++scanSeqRef.current;
-    const nextIncludeCloud = overrides?.includeCloud ?? includeCloudRef.current;
-    const nextSummarizeSmall = overrides?.summarizeSmall ?? summarizeSmallRef.current;
-    setScanning(true);
-    setStopping(false);
-    setProgress(null);
-    try {
-      const next = await refreshIncremental(
-        view.current_node_id,
-        maxDepth,
-        nextIncludeCloud,
-        nextSummarizeSmall,
-        cloneModeRef.current,
-      );
-      if (scanSeqRef.current !== seq) return;
-      setView(next);
-      setSelectedNode(pickDefaultSelection(next));
-      setScanVersion((v) => v + 1);
-      if (next.error_count > 0) {
-        getAccessErrors()
-          .then((items) => {
-            if (scanSeqRef.current === seq) {
-              setErrors(items);
-            }
-          })
-          .catch(() => {});
-      } else {
-        setErrors([]);
-      }
-    } catch (err) {
-      if (scanSeqRef.current === seq) {
-        showError(err);
-      }
-    } finally {
-      if (scanSeqRef.current === seq) {
-        setScanning(false);
-        setStopping(false);
-        setProgress(null);
-      }
+    if (retryFailure) {
+      await loadRoot(retryFailure.path, maxDepth, full);
+      return;
     }
-  }
-
-  async function handleRefreshFull() {
-    if (scanning) return;
-    if(!view){await loadRoot(await getDefaultRoot(),maxDepth,false);return;}
+    // Empty state (no saved view restored): refresh loads the default root.
+    if (!view) {
+      await loadRoot(null, maxDepth, false);
+      return;
+    }
     const seq = ++scanSeqRef.current;
+    scanEventSource.current = "refresh";
+    setScanFailure(null);
     setScanning(true);
     setStopping(false);
     setProgress(null);
     try {
-      const next = await refreshFull(
+      const refresh = full ? refreshFull : refreshIncremental;
+      const next = await refresh(
         view.current_node_id,
         maxDepth,
-        includeCloudRef.current,
-        summarizeSmallRef.current,
+        overrides?.includeCloud ?? includeCloudRef.current,
+        overrides?.summarizeSmall ?? summarizeSmallRef.current,
         cloneModeRef.current,
       );
       if (scanSeqRef.current !== seq) return;
       setView(next);
+      setSettledRoot(next.root_path);
       setSelectedNode(pickDefaultSelection(next));
       setScanVersion((v) => v + 1);
-      if (next.error_count > 0) {
-        getAccessErrors()
-          .then((items) => {
-            if (scanSeqRef.current === seq) {
-              setErrors(items);
-            }
-          })
-          .catch(() => {});
-      } else {
-        setErrors([]);
-      }
     } catch (err) {
       if (scanSeqRef.current === seq) {
         showError(err);
@@ -826,11 +727,17 @@ export function App() {
       }
     } finally {
       if (scanSeqRef.current === seq) {
+        ++scanSeqRef.current;
+        scanEventSource.current = null;
         setScanning(false);
         setStopping(false);
         setProgress(null);
       }
     }
+  }
+
+  function handleRefreshFull() {
+    return handleRefresh(true);
   }
 
   async function handleToggleCloneMode(enabled: boolean) {
@@ -852,11 +759,11 @@ export function App() {
         return;
       }
       setView(next);
+      setSettledRoot(next.root_path);
       setSelectedNode((prev) =>
         (prev && findNodeByKey(next.tree, prev.key)) ?? pickDefaultSelection(next),
       );
       setScanVersion((v) => v + 1);
-      setSearchResults([]);
     } catch (err) {
       if (scanSeqRef.current === seq) {
         update(!enabled);
@@ -871,7 +778,7 @@ export function App() {
     summarizeSmallRef.current = nextValue;
     writeStoredBool(SUMMARIZE_SMALL_KEY, nextValue);
     if (view && !scanning) {
-      await handleRefreshIncremental({
+      await handleRefresh(false, {
         includeCloud: includeCloudRef.current,
         summarizeSmall: nextValue,
       });
@@ -883,7 +790,7 @@ export function App() {
     includeCloudRef.current = nextValue;
     writeStoredBool(INCLUDE_CLOUD_KEY, nextValue);
     if (view && !scanning) {
-      await handleRefreshIncremental({
+      await handleRefresh(false, {
         includeCloud: nextValue,
         summarizeSmall: summarizeSmallRef.current,
       });
@@ -892,14 +799,17 @@ export function App() {
 
   async function handleExpandDirectory(nodeId: number) {
     if (!view || expandingDir) return;
+    const seq = scanSeqRef.current;
     setExpandingDir(true);
     try {
       const next = await expandDirectory(nodeId, maxDepth, view.current_node_id);
+      if (seq !== scanSeqRef.current || next.root_path !== view.root_path) return;
       setView(next);
+      setScanVersion((v) => v + 1);
       const updated = findNodeByKey(next.tree, `dir:${nodeId}`);
       setSelectedNode(updated ?? pickDefaultSelection(next));
     } catch (err) {
-      showError(err);
+      if (seq === scanSeqRef.current) showError(err);
     } finally {
       setExpandingDir(false);
     }
@@ -907,23 +817,27 @@ export function App() {
 
   async function handleRefreshDirectory(path: string) {
     if (!view || refreshingDir) return;
+    const seq = scanSeqRef.current;
     setRefreshingDir(true);
     try {
       const next = await refreshDirectory(path, view.current_node_id, maxDepth);
+      if (seq !== scanSeqRef.current || next.root_path !== view.root_path) return;
       setView(next);
       setSelectedNode(pickDefaultSelection(next));
       setScanVersion((v) => v + 1);
     } catch (err) {
-      showError(err);
+      if (seq === scanSeqRef.current) showError(err);
     } finally {
       setRefreshingDir(false);
     }
   }
 
   async function handlePickFolder() {
-    const picked = await pickDirectory(view?.root_path, messages.header.menu.pickFolderTitle);
-    if (picked) {
-      await loadRoot(picked, maxDepth, false);
+    try {
+      const picked = await pickDirectory(view?.root_path, messages.header.menu.pickFolderTitle);
+      if (picked) await loadRoot(picked, maxDepth, false);
+    } catch (err) {
+      showError(err);
     }
   }
 
@@ -952,24 +866,29 @@ export function App() {
     }
   }
 
-  async function handleOpenErrorsTab() {
+  function handleOpenErrorsTab() {
     setActiveTab("errors");
-    try {
-      const list = await getAccessErrors();
-      setErrors(list);
-    } catch (err) {
-      showError(err);
-    }
   }
 
-  async function handleConfirmTrash(token:string,confirmation:string,permanent:boolean) {
-    if (!pendingTrash || !view) return;
+  async function handleConfirmTrash(
+    review: TrashPreflight,
+    confirmation: string,
+    permanent: boolean,
+  ) {
+    if (!pendingTrash || pendingTrash.path !== review.path || !view || trashing) return;
     setTrashing(true);
     const trashedBytes = pendingTrash.allocatedBytes;
     const trashedPath = pendingTrash.path;
     try {
-      const next = await trashPath(token,confirmation,permanent, view.current_node_id, maxDepth);
-      setView(trashedPath===view.root_path?null:next);
+      const next = await trashPath(
+        review,
+        confirmation,
+        permanent,
+        view.current_node_id,
+        maxDepth,
+      );
+      setView(trashedPath === view.root_path ? null : next);
+      setSettledRoot(trashedPath === view.root_path ? null : next.root_path);
       setSelectedNode((prev) =>
         prev && prev.path !== trashedPath
           ? (findNodeByKey(next.tree, prev.key) ?? pickDefaultSelection(next))
@@ -983,24 +902,26 @@ export function App() {
       });}
     } catch (err) {
       showError(err);
-      const latest=await initialView(maxDepth).catch(()=>null);
-      setView(latest);setSelectedNode(latest?pickDefaultSelection(latest):null);setPendingTrash(null);
+      const latest = await initialView(maxDepth).catch(() => null);
+      setView(latest);
+      setSettledRoot(latest?.root_path ?? null);
+      setSelectedNode(latest ? pickDefaultSelection(latest) : null);
+      setPendingTrash(null);
     } finally {
       setTrashing(false);
     }
   }
 
-  async function handleConfirmBatchTrash(items: CollectorItem[],confirmations:Record<string,string>): Promise<boolean> {
-    if (!view || items.length === 0) return false;
+  async function handleConfirmBatchTrash(
+    reviewed: TrashPreflight[],
+    confirmations: Record<string, string>,
+  ): Promise<boolean> {
+    if (!view || !reviewed.length || batchTrashing) return false;
     setBatchTrashing(true);
     try {
-      const res = await trashPathsBatch(
-        items.map((i) => i.path),
-        confirmations,
-        view.current_node_id,
-        maxDepth,
-      );
+      const res = await trashPathsBatch(reviewed, confirmations, view.current_node_id, maxDepth);
       setView(res.view);
+      setSettledRoot(res.view.root_path);
       const succeededSet = new Set(res.succeeded);
       setSelectedNode((prev) =>
         prev && !succeededSet.has(prev.path)
@@ -1074,6 +995,7 @@ export function App() {
   // Native macOS menu events
   const menuActionHandlerRef = useRef<(action: MenuAction) => void>(() => {});
   menuActionHandlerRef.current = (action: MenuAction) => {
+    if (document.querySelector('[role="dialog"]')) return;
     switch (action) {
       case "menu-open-folder":
         handlePickFolder();
@@ -1085,7 +1007,7 @@ export function App() {
         openTrash().catch(showError);
         break;
       case "menu-refresh":
-        handleRefreshIncremental();
+        handleRefresh(false);
         break;
       case "menu-refresh-full":
         handleRefreshFull();
@@ -1117,10 +1039,7 @@ export function App() {
   // Global macOS keyboard shortcuts
   const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyDownHandlerRef.current = (e: KeyboardEvent) => {
-    if (pendingTrash) {
-      if (e.key === "Escape") setPendingTrash(null);
-      return;
-    }
+    if (e.isComposing) return;
     if (document.querySelector('[role="dialog"]')) {
       return;
     }
@@ -1128,13 +1047,6 @@ export function App() {
       if (e.key === "Escape") {
         e.preventDefault();
         setContextMenu(null);
-      }
-      return;
-    }
-    if (searchOpen) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setSearchOpen(false);
       }
       return;
     }
@@ -1168,7 +1080,7 @@ export function App() {
       if (e.shiftKey) {
         handleRefreshFull();
       } else {
-        handleRefreshIncremental();
+        handleRefresh(false);
       }
       return;
     }
@@ -1210,6 +1122,8 @@ export function App() {
       return;
     }
 
+    if (e.defaultPrevented || ((e.key === "Enter" || e.key === " ") && tag === "BUTTON")) return;
+
     if (activeTab === "map" && activeSelected) {
       if (e.key === "Enter" && !isMeta && !e.altKey && !e.shiftKey) {
         if (
@@ -1219,7 +1133,7 @@ export function App() {
           activeSelected.node_id !== view.current_node_id
         ) {
           e.preventDefault();
-          handleNavigateNode(activeSelected.node_id);
+          handleNavigateNode(activeSelected.node_id, activeSelected.aggregated);
         }
         return;
       }
@@ -1290,11 +1204,6 @@ export function App() {
     return fetchedCulprits?.nodeId === activeSelected.node_id ? fetchedCulprits.items : [];
   }, [activeSelected, fetchedCulprits, view]);
 
-  const rootPrefix = useMemo(() => {
-    if (!view) return "";
-    return view.root_path.endsWith("/") ? view.root_path : `${view.root_path}/`;
-  }, [view]);
-
   const hasGrowthOverlay = growthByNodeId.size > 0;
   const canGoBack = historyIndex > 0;
   const canGoForward = historyIndex < historyStack.length - 1;
@@ -1346,7 +1255,10 @@ export function App() {
 
       <TopHeader
         rootName={rootTitle}
-        rootPath={view?.root_path ?? messages.header.loadingRootPath}
+        rootPath={
+          view?.root_path ?? (scanFailure ? scanFailure.path ?? "" : messages.header.loadingRootPath)
+        }
+        failed={retryFailure !== null}
         volumes={volumes}
         recentRoots={recentRoots}
         scanning={scanning}
@@ -1364,14 +1276,11 @@ export function App() {
         includeCloud={includeCloud}
         onToggleSummarizeSmall={handleToggleSummarizeSmall}
         onToggleIncludeCloud={handleToggleIncludeCloud}
-        onRefreshIncremental={() => handleRefreshIncremental()}
+        onRefreshIncremental={() => handleRefresh(false)}
         onCancelScan={handleCancelScan}
         onRefreshFull={handleRefreshFull}
         onPickFolder={handlePickFolder}
-        onScanHome={async () => {
-          const home = await getDefaultRoot();
-          loadRoot(home, maxDepth, false);
-        }}
+        onScanHome={() => loadRoot(null, maxDepth, false)}
         onScanDataVolume={() => loadRoot("/System/Volumes/Data", maxDepth, false)}
         onSelectRoot={(path) => loadRoot(path, maxDepth, false)}
         onRefreshVolumes={refreshVolumes}
@@ -1379,6 +1288,12 @@ export function App() {
         onExportHtml={handleExportHtml}
         onOpenFda={() => openFdaSettings().catch(showError)}
       />
+
+      {previewOnly && retryFailure && (
+        <div className="error-toast scan-preview-failure" role="alert">
+          {retryFailure.message}
+        </div>
+      )}
 
       {errorToast && (
         <div className="error-toast" role="alert">
@@ -1617,150 +1532,15 @@ export function App() {
                     </div>
                   </div>
 
-                  <div className="search-wrap" ref={searchWrapRef}>
-                    <svg
-                      className="search-wrap-icon"
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <circle cx="11" cy="11" r="8" />
-                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                    </svg>
-                    <input
-                      ref={searchInputRef}
-                      id="global-search"
-                      type="search"
-                      className="global-search-input"
-                      placeholder={messages.toolbar.searchPlaceholder}
-                      aria-label={messages.toolbar.searchAria}
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      onFocus={() => {
-                        if (searchQuery.trim().length > 0) {
-                          setSearchOpen(true);
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setSearchOpen(false);
-                          e.currentTarget.blur();
-                          return;
-                        }
-                        if (!searchOpen || searchResults.length === 0) return;
-                        if (e.key === "ArrowDown") {
-                          e.preventDefault();
-                          setActiveSearchIndex((idx) => (idx + 1) % searchResults.length);
-                        } else if (e.key === "ArrowUp") {
-                          e.preventDefault();
-                          setActiveSearchIndex(
-                            (idx) => (idx - 1 + searchResults.length) % searchResults.length,
-                          );
-                        } else if (e.key === "Enter") {
-                          e.preventDefault();
-                          const chosen = searchResults[activeSearchIndex] ?? searchResults[0];
-                          if (chosen) {
-                            handleSelectSearchResult(chosen);
-                          }
-                        }
-                      }}
-                    />
-
-                    {searchOpen && (
-                      <div
-                        className="search-dropdown"
-                        role="listbox"
-                        aria-label={messages.toolbar.searchResultsAria}
-                      >
-                        <div className="search-dropdown-list">
-                          {searchLoading ? (
-                            <div className="search-dropdown-empty">
-                              {messages.toolbar.searchLoading}
-                            </div>
-                          ) : searchResults.length === 0 ? (
-                            <div className="search-dropdown-empty">
-                              {messages.toolbar.searchEmpty}
-                            </div>
-                          ) : (
-                            searchResults.map((item, idx) => {
-                              const displayName = localizeNodeName(
-                                { kind: item.kind, name: item.name, dir_count: 0 },
-                                messages,
-                              );
-                              const relPath =
-                                rootPrefix && item.path.startsWith(rootPrefix)
-                                  ? item.path.slice(rootPrefix.length)
-                                  : item.path;
-                              const isActive = idx === activeSearchIndex;
-                              return (
-                                <button
-                                  key={item.key}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={isActive}
-                                  className={`search-result-item${isActive ? " is-active" : ""}`}
-                                  title={item.path}
-                                  onMouseEnter={() => setActiveSearchIndex(idx)}
-                                  onClick={() => handleSelectSearchResult(item)}
-                                >
-                                  <span className="search-result-kind" aria-hidden="true">
-                                    {item.kind === "directory" ? (
-                                      <svg
-                                        width="14"
-                                        height="14"
-                                        viewBox="0 0 24 24"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        strokeWidth="1.9"
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                      >
-                                        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-                                      </svg>
-                                    ) : (
-                                      <svg
-                                        width="14"
-                                        height="14"
-                                        viewBox="0 0 24 24"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        strokeWidth="1.9"
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                      >
-                                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                                        <polyline points="14 2 14 8 20 8" />
-                                      </svg>
-                                    )}
-                                  </span>
-                                  <span className="search-result-text">
-                                    <span className="search-result-name">
-                                      <MiddleEllipsis text={displayName} />
-                                    </span>
-                                    <span className="search-result-path">{relPath}</span>
-                                  </span>
-                                  <span className="search-result-size">
-                                    {formatBytes(item.allocated_bytes)}
-                                  </span>
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-                        <div className="search-dropdown-footer">
-                          {messages.toolbar.searchFooter}
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                  <PathSearch
+                    key={view.root_path}
+                    inputRef={searchInputRef}
+                    root={view.root_path}
+                    version={scanVersion}
+                    query={searchQuery}
+                    onChange={setSearchQuery}
+                    onSelect={handleSelectSearchResult}
+                  />
 
                   <div className="map-controls">
                     <div
@@ -1853,7 +1633,7 @@ export function App() {
                   onSelect={(node) => setSelectedNode(node)}
                   onDrillDown={(node) => {
                     if (node.node_id !== null) {
-                      handleNavigateNode(node.node_id);
+                      handleNavigateNode(node.node_id, node.aggregated);
                     }
                   }}
                   onContextMenuNode={openContextMenuForNode}
@@ -1870,7 +1650,7 @@ export function App() {
                   refreshingDir={refreshingDir}
                   expandingDir={expandingDir}
                   onDrillDown={(node) => {
-                    if (node.node_id !== null) handleNavigateNode(node.node_id);
+                    if (node.node_id !== null) handleNavigateNode(node.node_id, node.aggregated);
                   }}
                   onSelectChild={(child) => setSelectedNode(child)}
                   onNavigateCulprit={handleNavigateCulprit}
@@ -1980,7 +1760,11 @@ export function App() {
 
           {activeTab === "errors" && (
             <AccessErrorsView
-              errors={errors}
+              key={view.root_path}
+              errors={access.errors}
+              errorsLoading={access.errorsLoading}
+              errorsFailed={access.errorsFailed || (previewOnly && !scanning)}
+              onRetryErrors={previewOnly ? () => handleRefresh(false) : access.onRetryErrors}
               excludedPaths={view.excluded_paths ?? []}
               includeCloud={includeCloud}
               scanning={scanning}
@@ -1990,6 +1774,21 @@ export function App() {
             />
           )}
         </>
+      ) : retryFailure ? (
+        <main className="scan-failure">
+          <div role="alert">
+            <h2>{messages.loading.failedTitle}</h2>
+            <p>{retryFailure.message}</p>
+          </div>
+          <div className="scan-failure-actions">
+            <button type="button" className="btn-primary-soft" onClick={() => handleRefresh(false)}>
+              {messages.loading.retry}
+            </button>
+            <button type="button" className="btn-secondary" onClick={handlePickFolder}>
+              {messages.header.menu.pickFolder}
+            </button>
+          </div>
+        </main>
       ) : (
         <div className="initial-loading">
           {scanning&&<div className="loading-spinner" />}
@@ -2014,7 +1813,7 @@ export function App() {
           isRoot={contextMenu.target.path === view.root_path}
           isQueued={queuedPaths.has(contextMenu.target.path)}
           onClose={() => setContextMenu(null)}
-          onDrillDown={(nodeId) => handleNavigateNode(nodeId)}
+          onDrillDown={(nodeId) => handleNavigateNode(nodeId, contextMenu.target.aggregated)}
           onExpandDirectory={handleExpandDirectory}
           onQuickLook={(p) => quickLook(p).catch(showError)}
           onReveal={(p) => revealPath(p).catch(showError)}

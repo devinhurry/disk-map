@@ -280,7 +280,10 @@ export interface ActiveHandle {
 }
 
 export interface TrashPreflight {
+  // Fork delete-preview token; only single-target inspection issues one.
   token?: string;
+  // Upstream reviewed-target identity ("dev:ino"), bound to `path` at review time.
+  identity: string;
   path: string;
   name: string;
   is_dir: boolean;

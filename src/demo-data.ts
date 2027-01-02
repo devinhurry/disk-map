@@ -15,6 +15,7 @@ import type {
   TreemapNodeView,
   ViewPayload,
 } from "./types";
+import { parseSearchQuery } from "./utils/search";
 import { classifyPathPurpose } from "./utils/purpose";
 
 // ---------------------------------------------------------------------------
@@ -909,19 +910,18 @@ function pruneDemoTree(
 }
 
 export function demoSearchNodes(query: string, limit = 50): SearchResult[] {
-  const tokens = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (tokens.length === 0) return [];
-
+  if (!query.trim() || limit <= 0) return [];
+  const { query: terms, minBytes = 0, maxBytes = Infinity } = parseSearchQuery(query);
+  const filters = terms.toLowerCase().split(/\s+/).filter(Boolean).map((token) => {
+    if (token === "type:file") return (node: TreemapNodeView) => node.kind === "file";
+    if (token === "type:dir") return (node: TreemapNodeView) => node.kind === "directory";
+    return (node: TreemapNodeView) => node.path.toLowerCase().includes(token);
+  });
   const matches: SearchResult[] = [];
 
   function walk(node: TreemapNodeView, parentNodeId: number) {
-    if (node.kind !== "summary") {
-      const haystack = `${node.path} ${node.name}`.toLowerCase();
-      if (tokens.every((token) => haystack.includes(token))) {
+    if (node.kind !== "summary" && node.allocated_bytes >= minBytes && node.allocated_bytes <= maxBytes) {
+      if (filters.every((matches) => matches(node))) {
         matches.push({
           key: node.key,
           node_id: node.node_id,
@@ -942,7 +942,7 @@ export function demoSearchNodes(query: string, limit = 50): SearchResult[] {
 
   walk(DEMO_TREE, DEMO_TREE.node_id ?? 0);
   matches.sort((a, b) => b.allocated_bytes - a.allocated_bytes);
-  return matches.slice(0, limit);
+  return matches.slice(0, Math.min(limit, 200));
 }
 
 export function demoInspectTrashTarget(path: string): TrashPreflight {
@@ -952,6 +952,7 @@ export function demoInspectTrashTarget(path: string): TrashPreflight {
   const allocated = matched?.allocated_bytes ?? Math.round(128 * MB);
   return {token:path,
     path,
+    identity: matched?.key ?? path,
     name: matched?.name ?? fallbackName,
     is_dir: matched ? matched.kind === "directory" : true,
     file_count: matched?.file_count ?? 1,

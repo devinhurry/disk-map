@@ -1,6 +1,7 @@
 import { MiddleEllipsis } from "./MiddleEllipsis";
 import { useEffect, useId, useMemo, useState } from "react";
-import { inspectTrashBatch } from "../api";
+import { TrashDialog } from "./TrashDialog";
+import { useTrashReview } from "./useTrashReview";
 import { useI18n } from "../i18n";
 import type { CollectorItem, TrashPreflight } from "../types";
 import { formatBytes, formatCount } from "../utils/format";
@@ -10,7 +11,10 @@ interface CollectorTrayProps {
   busy: boolean;
   onRemoveItem: (path: string) => void;
   onClearAll: () => void;
-  onConfirmBatchTrash: (items: CollectorItem[], confirmations: Record<string,string>) => Promise<boolean>;
+  onConfirmBatchTrash: (
+    reviewed: TrashPreflight[],
+    confirmations: Record<string, string>,
+  ) => Promise<boolean>;
 }
 
 export function CollectorTray({
@@ -24,20 +28,29 @@ export function CollectorTray({
   const confirmationPrefix = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [preflights, setPreflights] = useState<TrashPreflight[]>([]);
-  const [preflightError, setPreflightError] = useState<string | null>(null);
-  const [confirmations,setConfirmations]=useState<Record<string,string>>({});
-  useEffect(()=>{if(reviewOpen)setConfirmations({});},[reviewOpen]);
-  const [recheckSeq, setRecheckSeq] = useState(0);
-  const [forceWithHandles, setForceWithHandles] = useState(false);
+  const [confirmations, setConfirmations] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (reviewOpen) setConfirmations({});
+  }, [reviewOpen]);
+  const paths = useMemo(
+    () => (reviewOpen ? items.map((item) => item.path) : null),
+    [items, reviewOpen],
+  );
+  const {
+    preflights,
+    checking,
+    preflightError,
+    recheck,
+    hasActiveHandles,
+    forceWithHandles,
+    setForceWithHandles,
+    confirmDisabled: reviewConfirmDisabled,
+  } = useTrashReview(paths, busy);
 
   const totalBytes = useMemo(
     () => items.reduce((sum, item) => sum + item.allocatedBytes, 0),
     [items],
   );
-
-  const pathsKey = useMemo(() => items.map((i) => i.path).join("\n"), [items]);
 
   useEffect(() => {
     if (items.length === 0) {
@@ -46,58 +59,17 @@ export function CollectorTray({
     }
   }, [items.length]);
 
-  useEffect(() => {
-    if (!reviewOpen || items.length === 0) return;
-    let cancelled = false;
-    setChecking(true);
-    setPreflightError(null);
-    setForceWithHandles(false);
-
-    const paths = items.map((item) => item.path);
-    inspectTrashBatch(paths)
-      .then((results) => {
-        if (!cancelled) {
-          setPreflights(results);
-          setChecking(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          const text =
-            typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
-          setPreflightError(text);
-          setChecking(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [reviewOpen, pathsKey, recheckSeq, items.length]);
-
-  useEffect(() => {
-    if (!reviewOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        e.preventDefault();
-        e.stopPropagation();
-        setReviewOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [reviewOpen, busy]);
-
   if (items.length === 0) return null;
 
   const preflightByPath = new Map(preflights.map((p) => [p.path, p]));
-  const totalHandles = preflights.reduce((sum, p) => sum + p.active_handles.length, 0);
-  const hasActiveHandles = totalHandles > 0;
   const confirmDisabled =
-    busy || checking || Boolean(preflightError) || (hasActiveHandles && !forceWithHandles) || items.some(item=>item.kind==="directory" && confirmations[item.path]!==item.name);
+    reviewConfirmDisabled ||
+    items.some(
+      (item) => item.kind === "directory" && confirmations[item.path] !== item.name,
+    );
 
   async function handleConfirm() {
-    const ok = await onConfirmBatchTrash(items,confirmations);
+    const ok = await onConfirmBatchTrash(preflights, confirmations);
     if (ok) {
       setReviewOpen(false);
       setDrawerOpen(false);
@@ -186,11 +158,10 @@ export function CollectorTray({
       </section>
 
       {reviewOpen && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="batch-trash-modal-title"
+        <TrashDialog
+          titleId="batch-trash-modal-title"
+          busy={busy}
+          onCancel={() => setReviewOpen(false)}
         >
           <div className="modal-sheet modal-sheet-wide">
             <h3 id="batch-trash-modal-title">{messages.collector.modalTitle}</h3>
@@ -207,7 +178,7 @@ export function CollectorTray({
               <button
                 type="button"
                 className="btn-recheck"
-                onClick={() => setRecheckSeq((s) => s + 1)}
+                onClick={recheck}
                 disabled={busy || checking}
               >
                 {messages.collector.recheck}
@@ -287,6 +258,12 @@ export function CollectorTray({
                           </div>
                         )}
 
+                        {pf && !pf.lsof_checked && (
+                          <div className="batch-preflight-caveat">{messages.trashModal.lsofSkipped}</div>
+                        )}
+                        {pf?.partial_inspection && (
+                          <div className="batch-preflight-caveat">{messages.trashModal.partialInspection}</div>
+                        )}
                         {handles.length > 0 && (
                           <div className="batch-preflight-handles">
                             <ul className="modal-handle-list">
@@ -361,7 +338,7 @@ export function CollectorTray({
               </button>
             </div>
           </div>
-        </div>
+        </TrashDialog>
       )}
     </>
   );
