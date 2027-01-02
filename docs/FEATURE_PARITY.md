@@ -16,7 +16,7 @@ The native app uses the existing Rust engine and controls. Upstream v0.3.1 and t
 - Restore the latest map on launch without automatically scanning. Keep one latest cache,
   including stopped results, and checkpoint observed top-level progress during full scans.
 - Refresh directories in that same map, with cancellation through the existing Stop control.
-- Require the exact directory name for deletion. Offer Trash or permanent deletion;
+- Confirm the target path in a dialog without retyping directory names. Offer Trash or permanent deletion;
   no path/type denylist. Confirmations expire and are validated again against metadata
   and open handles before deleting. Incomplete checks cannot authorize deletion.
 - Subtract deleted files/directories from saved totals immediately, without a parent scan.
@@ -45,7 +45,7 @@ snapshots require verification before incremental reuse. Allocated bytes are not
 of reclaimable space because of APFS clones, hard links, snapshots and Trash.
 
 Regression checks cover cancellation, latest-cache replacement, sparse files, root/volume
-replacement, cached deletion deltas, typed confirmation and changed targets, deleted roots,
+replacement, cached deletion deltas, reviewed-name validation and changed targets, deleted roots,
 partial-progress recovery, restored completeness, repeated hard-link refresh and accounting.
 Run `cargo test --locked --workspace` and `pnpm build`.
 
@@ -54,6 +54,6 @@ Run `cargo test --locked --workspace` and `pnpm build`.
 Retains upstream's compressed LZ4 snapshots, parallel incremental updates, category lenses,
 collector, growth baselines, CLI commands, multi-volume controls, native menu and read-only
 App Store target. Cache schema is 8 so older fork/upstream records are rejected before
-reading their different layouts. Directory-name confirmation also covers the collector.
+reading their different layouts. The collector likewise confirms the listed targets in a single dialog.
 The native source launcher follows the pinned pnpm version (12.4.1) for the new lockfile.
 Development builds still omit symbols and unnecessary static/dynamic app libraries.

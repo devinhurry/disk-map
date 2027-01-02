@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { TrashPreflight } from "../types";
 import { TrashDialog } from "./TrashDialog";
 import { useTrashReview } from "./useTrashReview";
@@ -23,8 +23,6 @@ export function TrashConfirmModal({
   onConfirm,
 }: TrashConfirmModalProps) {
   const { locale, messages } = useI18n();
-  const confirmationId = useId();
-  const [typed, setTyped] = useState("");
   const [permanent, setPermanent] = useState(false);
   const paths = useMemo(() => [path], [path]);
   // No force-with-handles acknowledgement here: the fork blocks single-item
@@ -44,8 +42,7 @@ export function TrashConfirmModal({
   const extraHandleCount = Math.max(0, activeHandles.length - visibleHandles.length);
   const hasHardlinks = Boolean(preflight && preflight.hardlinked_files > 0);
   const hasSparse = Boolean(preflight && preflight.sparse_files > 0);
-  const confirmDisabled =
-    reviewConfirmDisabled || Boolean(preflight?.is_dir && typed !== preflight.name);
+  const confirmDisabled = reviewConfirmDisabled;
 
   return (
     <TrashDialog titleId="trash-modal-title" busy={busy} onCancel={onCancel}>
@@ -149,26 +146,6 @@ export function TrashConfirmModal({
           ) : null}
         </div>
 
-        {preflight?.is_dir && (
-          <div className="delete-name-label">
-            <label htmlFor={confirmationId}>{messages.port.typeName}</label>
-            <code id={`${confirmationId}-name`}>{preflight.name}</code>
-            <input
-              id={confirmationId}
-              aria-describedby={`${confirmationId}-name`}
-              autoFocus
-              value={typed}
-              disabled={busy}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(e) => setTyped(e.target.value)}
-              onKeyDown={(e) => {
-                if (preflight && e.key === "Enter" && !confirmDisabled)
-                  onConfirm(preflight, typed, permanent);
-              }}
-            />
-          </div>
-        )}
         <label className="permanent-option">
           <input
             type="checkbox"
@@ -179,14 +156,15 @@ export function TrashConfirmModal({
           {messages.port.permanent}
         </label>
         <div className="modal-actions">
-          <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>
+          <button type="button" className="btn-secondary" autoFocus onClick={onCancel} disabled={busy}>
             {messages.trashModal.cancel}
           </button>
           <button
             type="button"
             className="btn-danger-solid"
             onClick={() => {
-              if (preflight && !confirmDisabled) onConfirm(preflight, typed, permanent);
+              // No retyping: send the reviewed name for the native target check.
+              if (preflight && !confirmDisabled) onConfirm(preflight, preflight.name, permanent);
             }}
             disabled={confirmDisabled}
           >

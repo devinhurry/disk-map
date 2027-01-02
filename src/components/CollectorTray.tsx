@@ -1,5 +1,5 @@
 import { MiddleEllipsis } from "./MiddleEllipsis";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { TrashDialog } from "./TrashDialog";
 import { useTrashReview } from "./useTrashReview";
 import { useI18n } from "../i18n";
@@ -25,13 +25,8 @@ export function CollectorTray({
   onConfirmBatchTrash,
 }: CollectorTrayProps) {
   const { locale, messages } = useI18n();
-  const confirmationPrefix = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [confirmations, setConfirmations] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (reviewOpen) setConfirmations({});
-  }, [reviewOpen]);
   const paths = useMemo(
     () => (reviewOpen ? items.map((item) => item.path) : null),
     [items, reviewOpen],
@@ -62,14 +57,16 @@ export function CollectorTray({
   if (items.length === 0) return null;
 
   const preflightByPath = new Map(preflights.map((p) => [p.path, p]));
-  const confirmDisabled =
-    reviewConfirmDisabled ||
-    items.some(
-      (item) => item.kind === "directory" && confirmations[item.path] !== item.name,
-    );
+  const confirmDisabled = reviewConfirmDisabled;
 
   async function handleConfirm() {
-    const ok = await onConfirmBatchTrash(preflights, confirmations);
+    if (confirmDisabled) return;
+    // No retyping: send the directory names shown in this review for the
+    // native target check.
+    const reviewedNames = Object.fromEntries(
+      preflights.filter((pf) => pf.is_dir).map((pf) => [pf.path, pf.name]),
+    );
+    const ok = await onConfirmBatchTrash(preflights, reviewedNames);
     if (ok) {
       setReviewOpen(false);
       setDrawerOpen(false);
@@ -201,7 +198,6 @@ export function CollectorTray({
                 <div className="batch-preflight-list">
                   {items.map((item) => {
                     const pf = preflightByPath.get(item.path);
-                    const confirmationId = `${confirmationPrefix}-${encodeURIComponent(item.path)}`;
                     const purpose = pf?.purpose ?? item.purpose;
                     const handles = pf?.active_handles ?? [];
                     const hasHardlinks = Boolean(pf && pf.hardlinked_files > 0);
@@ -222,24 +218,6 @@ export function CollectorTray({
                         <div className="batch-preflight-path" title={item.path}>
                           {item.path}
                         </div>
-                        {item.kind === "directory" && (
-                          <div className="delete-name-label">
-                            <label htmlFor={confirmationId}>{messages.port.typeName}</label>
-                            <code id={`${confirmationId}-name`}>{item.name}</code>
-                            <input
-                              id={confirmationId}
-                              aria-describedby={`${confirmationId}-name`}
-                              value={confirmations[item.path] ?? ""}
-                              disabled={busy}
-                              autoComplete="off"
-                              spellCheck={false}
-                              onChange={(event) => setConfirmations((previous) => ({
-                                ...previous,
-                                [item.path]: event.target.value,
-                              }))}
-                            />
-                          </div>
-                        )}
 
                         {(hasHardlinks || hasSparse) && pf && (
                           <div className="batch-preflight-caveat">
@@ -318,6 +296,7 @@ export function CollectorTray({
               <button
                 type="button"
                 className="btn-secondary"
+                autoFocus
                 onClick={() => setReviewOpen(false)}
                 disabled={busy}
               >
