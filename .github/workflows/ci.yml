@@ -8,14 +8,14 @@ on:
 
 jobs:
   store:
-    runs-on: macos-latest
+    runs-on: macos-15-intel # arm64 pool starves: jobs cancelled unacquired after 15m
     steps:
       - uses: actions/checkout@v4
       - name: Test scanner and verify ad hoc universal app
         run: ./store/build.sh
 
   check:
-    runs-on: macos-latest
+    runs-on: macos-15-intel # arm64 pool starves: jobs cancelled unacquired after 15m
     steps:
       - name: Checkout
         uses: actions/checkout@v4
