@@ -110,8 +110,7 @@ fn is_strictly_within_root(target: &Path, root: &Path) -> Result<bool, String> {
 #[cfg(unix)]
 fn filesystem_identity(path: &Path) -> Result<String, String> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("无法读取目标信息: {}", e))?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("无法读取目标信息: {}", e))?;
     Ok(format!("{}:{}", meta.dev(), meta.ino()))
 }
 
@@ -123,8 +122,7 @@ fn filesystem_identity(_path: &Path) -> Result<String, String> {
 /// Upstream trash-review guard: the object at `path` must still be the exact
 /// filesystem object that was reviewed (not a replacement, not a symlink).
 fn validate_reviewed_identity(path: &Path, expected: &str) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("无法读取目标信息: {}", e))?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("无法读取目标信息: {}", e))?;
     if expected.is_empty()
         || meta.file_type().is_symlink()
         || filesystem_identity(path)? != expected
@@ -905,6 +903,7 @@ fn reveal_path(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn trash_path(
     path: String,
     identity: String,
